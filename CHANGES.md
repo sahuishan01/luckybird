@@ -712,3 +712,26 @@ User wants plugins that are installed into the editor, delivered as prebuilt dow
 ### Follow-ups
 - Not tried in a real terminal; Linux and macOS loading untested.
 - Plugin updates need a new editor build with the new checksum.
+
+---
+
+## LB-0027 — Release v0.2.0
+
+- **Date**: 2026-11-29
+- **Crate(s)**: workspace
+- **Agent**: Claude
+
+### What changed
+- Workspace version 0.1.0 -> 0.2.0.
+
+### Why
+User asked to release installable plugin support.
+
+### Budget impact
+- Binary delta: no change
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- Windows is the only platform with a published editor binary.

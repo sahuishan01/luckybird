@@ -769,7 +769,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lb-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "lb-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "serde",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "lb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "ropey",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "lb-lsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lb-core",
  "lsp-types",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "lb-lspmgr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "flate2",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "lb-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading",
  "serde",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "lb-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "lb-core",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "lb-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "lb-core",
