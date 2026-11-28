@@ -47,8 +47,7 @@ lb-app  ─┬─→ lb-core
          ├─→ lb-syntax   ─→ lb-core
          ├─→ lb-lsp      ─→ lb-core
          ├─→ lb-lspmgr   ─→ lb-config
-         ├─→ lb-plugin
-         └─→ lb-explorer ─→ lb-plugin   (optional feature)
+         └─→ lb-plugin
 ```
 
 - `lb-core` depends on nothing internal.
@@ -94,7 +93,7 @@ Adding a new dependency requires a `CHANGES.md` entry justifying it and noting t
 - **No comments unless they explain *why***. Names should explain *what*. If you wrote a comment that paraphrases the code, delete it.
 - **No trailing summaries in PR descriptions** that paraphrase the diff. PR descriptions explain motivation; the diff is the spec.
 - **Tests live next to code** (`#[cfg(test)] mod tests`) for unit; integration tests in `crates/<crate>/tests/`.
-- **No `unsafe`** outside of FFI boundaries (`tree-sitter` grammar loading). Every `unsafe` block has a `// SAFETY:` comment.
+- **No `unsafe`** outside of FFI boundaries (`tree-sitter` grammar loading, the plugin interface). Every `unsafe` block has a `// SAFETY:` comment.
 - **No `String` allocation in hot loops** (render, keypress dispatch, edit op). Use `&str`, `Cow<str>`, `SmolStr`, or pre-allocated buffers.
 
 ---
@@ -117,7 +116,7 @@ After every dependency change, run `cargo bloat --release --crates -n 20` and pa
 
 ## 5. Scope discipline
 
-- **Don't add features the plan doesn't require.** The file explorer and buffer switcher exist only as the optional `lb-explorer` plugin (sidebar, overlay and buffer bar are user-selectable there). No git integration in v1. No DAP. No telemetry, ever.
+- **Don't add features the plan doesn't require.** The file explorer and buffer switcher exist only as the installable `luckybird-explorer` plugin. No git integration in v1. No DAP. No telemetry, ever.
 - **Don't refactor adjacent code** when fixing a bug. Open a separate task with its own `LB-` ID.
 - **Don't add abstractions for hypothetical future cases.** Three concrete uses justify a trait; one or two do not.
 - **Delete dead code.** No `#[allow(dead_code)]` to silence warnings. If it's not used, remove it.
@@ -126,9 +125,9 @@ After every dependency change, run `cargo bloat --release --crates -n 20` and pa
 
 ## 6. Security
 
-- **Plugins are compiled-in Rust crates.** There is no script runtime and no sandbox; only add plugins you trust. Loading plugin code at runtime (Lua, WASM, DLLs) needs a new sandbox design and explicit approval.
+- **Installable plugins run unsandboxed.** They are native libraries loaded through the C interface in `lb-plugin` (approved by the user on 2026-11-29). Load only files whose SHA-256 matches `crates/lb-app/src/catalog.rs`. Do not add arbitrary-path or user-supplied-URL loading, or a script runtime, without explicit approval.
 - **LSP downloads must verify SHA-256** against the registry. No "trust the server" — checksum or fail.
-- **No outbound network calls** other than: (a) explicit LSP-server downloads requested by user, (b) explicit grammar downloads requested by user, (c) opt-in `:LspUpdate`. No analytics, no crash reporting, no auto-update of the editor itself.
+- **No outbound network calls** other than: (a) explicit LSP-server downloads requested by user, (b) explicit grammar downloads requested by user, (b2) plugin downloads requested by user, (c) opt-in `:LspUpdate`. No analytics, no crash reporting, no auto-update of the editor itself.
 
 ---
 

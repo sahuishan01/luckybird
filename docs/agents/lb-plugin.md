@@ -1,24 +1,21 @@
 # lb-plugin agent
 
 ## Mission
-Compile-time Rust plugins. A plugin implements `Plugin` and registers key bindings and event handlers through `PluginApi`. Plugins are linked into the binary (gate them with Cargo features in `lb-app`), so they cost nothing at startup beyond their own code.
+The plugin interface. Plugins are separate repositories that build a shared library; the editor installs them on request and loads them at runtime.
 
-## Public API
-```rust
-pub trait Plugin { fn name(&self) -> &'static str; fn register(&self, api: &mut PluginApi); }
-impl PluginApi { fn bind_key(&mut self, chord, command); fn on_event(&mut self, event, handler); }
-impl PluginRuntime { fn new() -> Self; fn register(&mut self, &dyn Plugin);
-                     fn fire_event(&self, event: &str); fn command_for(&self, chord: &str) -> Option<&str>; }
-```
+## Pieces
+- `runtime.rs`: the `Plugin` trait, `PluginApi` (keys, commands, events) and `PluginRuntime`.
+- `panel.rs`: `Key`, `Context`, `HostAction`, `Panel`, `Tab`, `Layout`. Plugins never touch editor state; they return `HostAction`s.
+- `abi.rs`: the C interface (JSON in, JSON out). **Bump `ABI_VERSION` on any incompatible change to the symbols or message types**, then release new plugin builds and update `catalog.rs`.
+- `export.rs`: `export_plugin!` for plugin crates. Panics are caught at the boundary.
+- `host.rs` (feature `host`): `LoadedPlugin`, used only by the editor.
 
 ## Rules
-- No script runtime (Lua/WASM) and no runtime-loaded plugin code. Adding either needs a sandbox design and explicit user approval.
-- Depends on `tracing` only. Do not add `lb-core` or `lb-config` unless a real API needs them.
-- `lb-app` calls `command_for` after built-in keymaps and fires events; the `[[plugin]]` config section is ignored (a warning is logged).
-- Library-crate lint rules from CORE.md apply (no `unwrap`/`expect`/`panic`/indexing).
+- `lb-plugin` must not depend on `lb-tui` or `lb-app`.
+- Only catalog entries with a pinned version and SHA-256 are installed or loaded. There is no sandbox.
+- `layout` runs every frame and crosses the boundary as JSON: plugins cache anything that needs IO.
+- Event handlers (`on_event`) work only in-process; they do not cross the C interface.
+- Library-crate lint rules from CORE.md apply.
 
-## Not in scope
-- Handlers with editor access (buffers, commands). Add when the first real plugin needs it, not before.
-
-## Panels (added with lb-explorer)
-`panel.rs` holds the host/plugin types: `Key`, `Context`, `HostAction`, `Panel`, `Tab`, `Layout`. A plugin may implement `run_command`, `wants_keys`, `handle_key` and `layout`; it never touches editor state directly, it returns `HostAction`s. `lb-plugin` must not depend on `lb-tui` or `lb-app`. `layout` runs every frame, so plugins cache anything that needs IO.
+## Releasing a plugin
+Tag the plugin repo (`vX.Y.Z`); its workflow publishes libraries and `.sha256` files. Add the version and checksums to `crates/lb-app/src/catalog.rs`.

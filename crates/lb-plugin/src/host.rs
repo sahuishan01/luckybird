@@ -156,3 +156,40 @@ impl Plugin for LoadedPlugin {
         self.request(&request).layout.unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::BufferInfo;
+    use crate::runtime::PluginRuntime;
+
+    #[test]
+    fn missing_library_is_an_error() {
+        assert!(LoadedPlugin::load("x", Path::new("no-such-library")).is_err());
+    }
+
+    /// Point `LB_TEST_PLUGIN` at a built explorer library:
+    /// `cargo test -p lb-plugin --features host -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_real_library_round_trips() {
+        let path = std::env::var_os("LB_TEST_PLUGIN").expect("set LB_TEST_PLUGIN");
+        let plugin = LoadedPlugin::load("explorer", Path::new(&path)).unwrap();
+        let mut runtime = PluginRuntime::new();
+        runtime.register(Box::new(plugin));
+        assert_eq!(runtime.command_for("ctrl-b"), Some("buffers.show"));
+
+        let buffers = [BufferInfo { name: "a.rs".into(), path: None, dirty: true }];
+        let context = Context { root: Path::new("."), buffers: &buffers, active: 0 };
+        assert!(runtime.run_command("buffers.show", &context).is_some());
+        assert!(runtime.has_focus());
+        let panel = runtime.layout(&context).overlay.unwrap();
+        assert!(panel.rows[0].text.contains("a.rs"));
+        let actions = runtime.handle_key(Key::Enter, &context).unwrap();
+        assert_eq!(actions, vec![HostAction::SwitchBuffer(0)]);
+        assert!(!runtime.has_focus());
+        for _ in 0..1000 {
+            runtime.layout(&context);
+        }
+    }
+}

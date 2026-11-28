@@ -22,7 +22,7 @@ Heavy features load lazily. Syntax highlighting and language servers start only 
 | 🔎 | **Actions menu.** `Ctrl-Space` or `F1` opens a searchable list for save as, open, installers and quit. |
 | ✂️ | **Fast text engine.** Rope-based buffers (ropey) with undo and redo. |
 | 🔧 | **Configurable.** Keybindings, tab size, line numbers, scroll offset and LSP behavior live in one TOML file. |
-| 🔌 | **Compile-time plugins.** Plugins are linked into the binary, so they cost nothing at startup. |
+| 🔌 | **Installable plugins.** Pick **Install plugin...** in the actions menu; downloads are checksum-verified. |
 | 🔒 | **Safe downloads.** Language-server downloads are verified before they run. |
 
 ### 🎯 Design budgets
@@ -80,8 +80,8 @@ stateDiagram-v2
 | `u` / `Ctrl-r` | ↩️ Undo / redo (`Ctrl-Z` and `Ctrl-Y` work in any mode) |
 | `Ctrl-S` | 💾 Save |
 | `F5` | 🔄 Reload from disk |
-| `Ctrl-E` | 📁 File explorer |
-| `Ctrl-B` | 📚 Open buffers |
+| `Ctrl-E` | 📁 File explorer (explorer plugin) |
+| `Ctrl-B` | 📚 Open buffers (explorer plugin) |
 | `Alt-N` / `Alt-P` | Next / previous buffer |
 | `Ctrl-W` | Close the buffer (twice if it has unsaved changes) |
 | `Ctrl-Space` or `F1` | 🔎 Actions menu |
@@ -136,9 +136,7 @@ flowchart TB
     APP -. "on first use" .-> SYN["🎨 lb-syntax<br/>tree-sitter highlighting"]
     APP -. "on first use" .-> LSP["🧠 lb-lsp<br/>LSP client"]
     LSP --> MGR["📦 lb-lspmgr<br/>find, download, spawn servers"]
-    APP -. "on first use" .-> PLG["🔌 lb-plugin<br/>compile-time plugins"]
-    APP --> EXP["📁 lb-explorer<br/>file explorer and buffers"]
-    EXP --> PLG
+    APP -. "on first use" .-> PLG["🔌 lb-plugin<br/>plugin interface and loader"]
 ```
 
 | Crate | Role |
@@ -149,8 +147,7 @@ flowchart TB
 | `lb-syntax` | Grammar loading and tree-sitter highlighting |
 | `lb-lsp` | LSP client and transport |
 | `lb-lspmgr` | Server registry, verified downloads, resolution and spawning |
-| `lb-plugin` | Plugin trait, commands, key bindings, panels and event hooks |
-| `lb-explorer` | File explorer and buffer switcher plugin (default feature `explorer`) |
+| `lb-plugin` | Plugin trait, C interface, loader and panel types |
 | `lb-app` | The `luckybird` binary |
 
 `vendor/tree-sitter` is a patched copy of tree-sitter 0.25.10 that uses `regex-lite` to save about 400 KB.

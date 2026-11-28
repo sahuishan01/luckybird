@@ -684,3 +684,31 @@ User asked for a file explorer view and a buffer system as a plugin, with a choi
 ### Follow-ups
 - Not tried in a real terminal.
 - Panel styles are not saved between sessions; no create/rename/delete in the explorer.
+
+---
+
+## LB-0026 — Installable plugins; explorer moves to its own repository
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-plugin, lb-app, lb-tui
+- **Agent**: Claude
+- **Supersedes**: LB-0025 (the built-in `lb-explorer` crate and `explorer` feature), LB-0015 (compile-time only)
+
+### What changed
+- `lb-plugin`: versioned C interface carrying JSON, `export_plugin!`, and `host::LoadedPlugin`.
+- `lb-app`: actions menu "Install plugin..."; `catalog.rs` pins version and SHA-256 per platform; download uses the system `curl`; installed plugins load at startup and right after install.
+- `lb-explorer` removed; it is now github.com/sahuishan01/luckybird-explorer, released as v0.1.0 by GitHub Actions for Windows x86_64, Linux x86_64 and macOS aarch64.
+- CORE.md updated (user approved runtime-loaded plugins).
+
+### Why
+User wants plugins that are installed into the editor, delivered as prebuilt downloads.
+
+### Budget impact
+- Binary delta: about +50 KB (1,177,600 -> 1,228,288 bytes) despite removing the explorer
+- Startup delta: not measured (loads one library per installed plugin)
+- RSS delta: not measured
+- New deps: serde_json in lb-plugin, sha2 in lb-app (both already in the workspace)
+
+### Follow-ups
+- Not tried in a real terminal; Linux and macOS loading untested.
+- Plugin updates need a new editor build with the new checksum.

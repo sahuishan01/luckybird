@@ -23,7 +23,26 @@ pub struct CatalogEntry {
 pub const CATALOG: &[CatalogEntry] = &[CatalogEntry {
     name: "explorer",
     version: "0.1.0",
-    artifacts: &[],
+    artifacts: &[
+        Artifact {
+            os: "windows",
+            arch: "x86_64",
+            url: "https://github.com/sahuishan01/luckybird-explorer/releases/download/v0.1.0/luckybird-explorer-windows-x86_64.dll",
+            sha256: "27bd9a38f87edf79139a79ab42ea82947576918998aef5baa38915a99ec41419",
+        },
+        Artifact {
+            os: "linux",
+            arch: "x86_64",
+            url: "https://github.com/sahuishan01/luckybird-explorer/releases/download/v0.1.0/luckybird-explorer-linux-x86_64.so",
+            sha256: "33493f4097d9e6655b6072686884b5d8d0a0315fde5f13f912c328b8bf263064",
+        },
+        Artifact {
+            os: "macos",
+            arch: "aarch64",
+            url: "https://github.com/sahuishan01/luckybird-explorer/releases/download/v0.1.0/luckybird-explorer-macos-aarch64.dylib",
+            sha256: "b94522900acf50ccc513bb9c05cb5e8f31fd53ba59bf20cc9e7acb161fa31d71",
+        },
+    ],
 }];
 
 impl CatalogEntry {

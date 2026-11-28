@@ -145,7 +145,7 @@ Installs run in the background and report in the status line. Reopen a file afte
 
 ## File explorer and buffers
 
-Provided by the `lb-explorer` plugin; also listed under **Views** in the actions menu.
+Provided by the [explorer plugin](https://github.com/sahuishan01/luckybird-explorer). Install it from the actions menu: **Install plugin...** > `explorer` (needs `curl`). Its commands then appear under **Views**. `Alt-N`, `Alt-P` and `Ctrl-W` work without it.
 
 | Key | Action |
 |-----|--------|
