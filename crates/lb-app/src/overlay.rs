@@ -16,6 +16,7 @@ pub enum MenuAction {
     ForceQuit,
     /// A command offered by a plugin.
     Plugin(&'static str),
+    InstallPlugin,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +33,7 @@ const MENU: &[MenuEntry] = &[
     MenuEntry { section: "File", label: "Reload file (F5)", action: MenuAction::Reload },
     MenuEntry { section: "Language", label: "Install syntax highlighting...", action: MenuAction::InstallGrammar },
     MenuEntry { section: "Language", label: "Install language server...", action: MenuAction::InstallServer },
+    MenuEntry { section: "Plugins", label: "Install plugin...", action: MenuAction::InstallPlugin },
     MenuEntry { section: "Session", label: "Quit", action: MenuAction::Quit },
     MenuEntry { section: "Session", label: "Quit without saving", action: MenuAction::ForceQuit },
 ];
@@ -40,6 +42,7 @@ const MENU: &[MenuEntry] = &[
 pub enum PickKind {
     Grammar,
     Server,
+    Plugin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +176,7 @@ impl Overlay {
                     rows,
                     selected: selected_row,
                     input: Some(query.clone()),
-                    footer: FOOTER,
+                    footer: FOOTER.to_owned(),
                 }
             }
             Overlay::Pick { kind, items, query, selected } => {
@@ -189,11 +192,12 @@ impl Overlay {
                     title: match kind {
                         PickKind::Grammar => "Install syntax highlighting".to_owned(),
                         PickKind::Server => "Install language server".to_owned(),
+                        PickKind::Plugin => "Install plugin".to_owned(),
                     },
                     rows,
                     selected: has_matches.then_some(*selected),
                     input: Some(query.clone()),
-                    footer: FOOTER,
+                    footer: FOOTER.to_owned(),
                 }
             }
             Overlay::Input { kind, text } => OverlayModel {
@@ -204,7 +208,7 @@ impl Overlay {
                 rows: Vec::new(),
                 selected: None,
                 input: Some(text.clone()),
-                footer: "type a path  Enter confirm  Esc cancel",
+                footer: "type a path  Enter confirm  Esc cancel".to_owned(),
             },
         }
     }
@@ -328,7 +332,7 @@ mod tests {
         o.handle_key(&ctrl('k'));
         o.handle_key(&key(KeyCode::Up));
         o.handle_key(&key(KeyCode::BackTab));
-        assert!(matches!(o, Overlay::Menu { selected: 7, .. }));
+        assert!(matches!(o, Overlay::Menu { selected: 8, .. }));
     }
 
     #[test]

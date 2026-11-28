@@ -8,7 +8,6 @@ members = [
     "crates/lb-lspmgr",
     "crates/lb-config",
     "crates/lb-plugin",
-    "crates/lb-explorer",
     "crates/lb-app",
 ]
 
@@ -26,7 +25,6 @@ lb-syntax  = { path = "crates/lb-syntax" }
 lb-lsp     = { path = "crates/lb-lsp" }
 lb-lspmgr  = { path = "crates/lb-lspmgr" }
 lb-plugin  = { path = "crates/lb-plugin" }
-lb-explorer = { path = "crates/lb-explorer" }
 
 # Text
 ropey    = "1"

@@ -4,6 +4,7 @@ use tracing::{debug, warn};
 use lb_tui::{read_event, EditorEvent};
 
 use crate::app::App;
+use crate::installer::JobEvent;
 
 // ─── Event-reader thread ─────────────────────────────────────────────────────
 
@@ -49,7 +50,7 @@ pub fn spawn_event_thread() -> mpsc::UnboundedReceiver<EditorEvent> {
 pub async fn run(
     app: &mut App,
     event_rx: &mut mpsc::UnboundedReceiver<EditorEvent>,
-    job_rx: &mut mpsc::UnboundedReceiver<String>,
+    job_rx: &mut mpsc::UnboundedReceiver<JobEvent>,
 ) {
     if let Err(e) = app.render() {
         warn!("initial render error: {e}");
@@ -67,7 +68,7 @@ pub async fn run(
             },
             msg = job_rx.recv() => {
                 if let Some(msg) = msg {
-                    app.status_msg = Some(msg);
+                    app.handle_job(msg);
                     if let Err(e) = app.render() {
                         warn!("render error: {e}");
                     }

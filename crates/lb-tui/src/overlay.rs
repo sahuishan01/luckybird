@@ -23,7 +23,7 @@ pub struct OverlayModel {
     pub selected: Option<usize>,
     /// When set, a text field is shown under the rows.
     pub input: Option<String>,
-    pub footer: &'static str,
+    pub footer: String,
 }
 
 const MAX_WIDTH: u16 = 50;
@@ -127,7 +127,7 @@ mod tests {
             ],
             selected: Some(selected),
             input: None,
-            footer: "j/k move  Enter select  Esc close",
+            footer: "j/k move  Enter select  Esc close".into(),
         }
     }
 

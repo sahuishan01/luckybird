@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::catalog::{self, CatalogEntry};
 use crate::compile::compile_grammar;
 
 /// Grammar repos that are not `tree-sitter/tree-sitter-<lang>`:
@@ -80,16 +81,78 @@ fn grammar_source(lang: &str) -> (String, &'static str) {
         .unwrap_or_else(|| (format!("tree-sitter/tree-sitter-{lang}"), ""))
 }
 
+/// What a background job reports to the event loop.
+#[derive(Debug)]
+pub enum JobEvent {
+    Message(String),
+    /// A plugin was downloaded and verified and can be loaded now.
+    PluginInstalled(&'static str),
+}
+
+/// Download `entry` for this platform into `plugin_dir`, keeping it only if its
+/// SHA-256 matches the catalog.
+pub fn download_plugin(entry: &CatalogEntry, plugin_dir: &std::path::Path) -> Result<(), String> {
+    let artifact = entry
+        .artifact()
+        .ok_or_else(|| "no build of this plugin for your platform".to_owned())?;
+    let dest = entry.library_path(plugin_dir);
+    let part = dest.with_extension("part");
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut curl = Command::new("curl");
+    curl.args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--proto", "=https", "--proto-redir", "=https"])
+        .args(["--max-filesize", "52428800", "--output"])
+        .arg(&part)
+        .arg(artifact.url);
+    let result = run(&mut curl, "curl")
+        .and_then(|()| catalog::verify(&part, artifact.sha256))
+        .and_then(|()| swap_in(&part, &dest));
+    let _ = std::fs::remove_file(&part);
+    result
+}
+
 #[derive(Clone)]
 pub struct Installer {
-    tx: UnboundedSender<String>,
+    tx: UnboundedSender<JobEvent>,
     grammar_dir: PathBuf,
     query_dir: PathBuf,
+    plugin_dir: PathBuf,
 }
 
 impl Installer {
-    pub fn new(tx: UnboundedSender<String>, grammar_dir: PathBuf, query_dir: PathBuf) -> Self {
-        Self { tx, grammar_dir, query_dir }
+    pub fn new(
+        tx: UnboundedSender<JobEvent>,
+        grammar_dir: PathBuf,
+        query_dir: PathBuf,
+        plugin_dir: PathBuf,
+    ) -> Self {
+        Self { tx, grammar_dir, query_dir, plugin_dir }
+    }
+
+    pub fn plugin_dir(&self) -> &std::path::Path {
+        &self.plugin_dir
+    }
+
+    pub fn install_plugin(&self, name: String) {
+        let this = self.clone();
+        std::thread::spawn(move || {
+            let Some(entry) = catalog::find(&name) else {
+                this.say(format!("Unknown plugin: {name}"));
+                return;
+            };
+            this.say(format!("Downloading plugin {name} {}...", entry.version));
+            match download_plugin(entry, &this.plugin_dir) {
+                Ok(()) => {
+                    let _ = this.tx.send(JobEvent::PluginInstalled(entry.name));
+                }
+                Err(e) => {
+                    tracing::warn!(plugin = %name, error = %e, "plugin install failed");
+                    this.say(format!("Failed to install {name}: {e}"));
+                }
+            }
+        });
     }
 
     pub fn install_grammars(&self, langs: Vec<String>) {
@@ -108,7 +171,7 @@ impl Installer {
 
     fn say(&self, msg: String) {
         tracing::info!(message = %msg, "installer");
-        let _ = self.tx.send(msg);
+        let _ = self.tx.send(JobEvent::Message(msg));
     }
 
     fn run_all(&self, kind: &str, langs: &[String], one: impl Fn(&str) -> Result<(), String>) {
@@ -262,7 +325,7 @@ mod tests {
         let root = std::env::temp_dir().join("lb-installer-test");
         let _ = std::fs::remove_dir_all(&root);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let installer = Installer::new(tx, root.join("grammars"), root.join("queries"));
+        let installer = Installer::new(tx, root.join("grammars"), root.join("queries"), root.join("plugins"));
         for lang in ["json", "python"] {
             installer.install_grammar(lang).unwrap_or_else(|e| panic!("{lang}: {e}"));
             let lib = root.join("grammars").join(lb_syntax::loader::lib_filename(lang));
@@ -351,7 +414,7 @@ mod tests {
         let root = std::env::temp_dir().join("lb-installer-test-langs");
         let _ = std::fs::remove_dir_all(&root);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let installer = Installer::new(tx, root.join("grammars"), root.join("queries"));
+        let installer = Installer::new(tx, root.join("grammars"), root.join("queries"), root.join("plugins"));
         let mut problems = Vec::new();
 
         for (lang, code, kinds) in cases {

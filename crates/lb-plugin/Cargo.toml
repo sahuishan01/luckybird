@@ -3,5 +3,12 @@ name    = "lb-plugin"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Loading plugin libraries; only the editor needs this.
+host = ["dep:libloading"]
+
 [dependencies]
-tracing.workspace = true
+serde.workspace      = true
+serde_json.workspace = true
+tracing.workspace    = true
+libloading = { workspace = true, optional = true }

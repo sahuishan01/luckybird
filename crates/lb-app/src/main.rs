@@ -2,6 +2,7 @@ mod app;
 mod overlay;
 mod paths;
 mod theme;
+mod catalog;
 mod commands;
 mod compile;
 mod event_loop;
@@ -78,6 +79,10 @@ fn config_query_dir() -> PathBuf {
         .join("queries")
 }
 
+fn plugin_dir() -> PathBuf {
+    data_dir().join("plugins")
+}
+
 fn lsp_cache_dir() -> PathBuf {
     data_dir().join("lsp")
 }
@@ -114,10 +119,14 @@ async fn main() -> anyhow::Result<()> {
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let lsp = LspManager::new(lsp_cache_dir(), workspace_root);
-    #[allow(unused_mut)] // not mutated when every plugin feature is off
     let mut plugins = PluginRuntime::new();
-    #[cfg(feature = "explorer")]
-    plugins.register(Box::new(lb_explorer::Explorer::new()));
+    for entry in catalog::CATALOG {
+        match entry.load(&plugin_dir()) {
+            Ok(Some(plugin)) => plugins.register(Box::new(plugin)),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(plugin = entry.name, error = %e, "plugin not loaded"),
+        }
+    }
     if !config.plugins.is_empty() {
         tracing::warn!("[[plugin]] entries are ignored: plugins are compiled in as Rust crates");
     }
@@ -125,8 +134,13 @@ async fn main() -> anyhow::Result<()> {
     // Enter TUI.
     let tui = Tui::enter().context("entering TUI")?;
 
-    let (job_tx, mut job_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let installer = installer::Installer::new(job_tx, config_grammar_dir(), config_query_dir());
+    let (job_tx, mut job_rx) = tokio::sync::mpsc::unbounded_channel();
+    let installer = installer::Installer::new(
+        job_tx,
+        config_grammar_dir(),
+        config_query_dir(),
+        plugin_dir(),
+    );
     let mut app = app::App::new(config, tui, syntax, lsp, plugins, installer);
 
     // Open files from CLI.

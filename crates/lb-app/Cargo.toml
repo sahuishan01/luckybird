@@ -14,8 +14,7 @@ lb-tui.workspace     = true
 lb-syntax.workspace  = true
 lb-lsp.workspace     = true
 lb-lspmgr.workspace  = true
-lb-plugin.workspace  = true
-lb-explorer = { workspace = true, optional = true }
+lb-plugin = { workspace = true, features = ["host"] }
 lsp-types.workspace  = true
 tokio.workspace      = true
 tracing.workspace    = true
@@ -23,8 +22,5 @@ tracing-subscriber.workspace = true
 lexopt.workspace     = true
 anyhow.workspace     = true
 dirs.workspace       = true
+sha2.workspace       = true
 
-[features]
-default = ["explorer"]
-# File explorer and buffer switcher plugin.
-explorer = ["dep:lb-explorer"]

@@ -19,8 +19,9 @@ use lb_tui::{
 use lsp_types::DiagnosticSeverity as LspSev;
 use tracing::{debug, warn};
 
+use crate::catalog;
 use crate::commands::{from_name, Command};
-use crate::installer::Installer;
+use crate::installer::{Installer, JobEvent};
 use crate::overlay::{InputKind, MenuAction, Outcome, Overlay, PickKind};
 use crate::paths::expand_path;
 use crate::theme;
@@ -366,6 +367,11 @@ impl App {
                         self.status_msg = Some(format!("Installing syntax highlighting: {}...", langs[0]));
                         self.installer.install_grammars(langs);
                     }
+                    PickKind::Plugin => {
+                        if let Some(name) = langs.into_iter().next() {
+                            self.installer.install_plugin(name);
+                        }
+                    }
                     PickKind::Server => {
                         self.status_msg = Some(format!("Installing language server: {}...", langs[0]));
                         self.installer.install_servers(langs);
@@ -407,6 +413,10 @@ impl App {
             }
             MenuAction::Quit => return self.execute(Command::Quit),
             MenuAction::ForceQuit => return self.execute(Command::ForceQuit),
+            MenuAction::InstallPlugin => {
+                let names = catalog::CATALOG.iter().map(|e| e.name.to_owned()).collect();
+                self.overlay = Some(Overlay::pick(PickKind::Plugin, names));
+            }
             MenuAction::Plugin(command) => {
                 self.run_plugin_command(command)?;
             }
@@ -463,6 +473,31 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Apply a report from a background job.
+    pub fn handle_job(&mut self, event: JobEvent) {
+        match event {
+            JobEvent::Message(message) => self.status_msg = Some(message),
+            JobEvent::PluginInstalled(name) => self.status_msg = Some(self.load_plugin(name)),
+        }
+    }
+
+    /// Load a freshly installed plugin and describe the outcome.
+    fn load_plugin(&mut self, name: &str) -> String {
+        if self.plugins.names().contains(&name) {
+            return format!("Plugin {name} installed; restart to use the new version");
+        }
+        let loaded = catalog::find(name)
+            .map(|entry| entry.load(self.installer.plugin_dir()));
+        match loaded {
+            Some(Ok(Some(plugin))) => {
+                self.plugins.register(Box::new(plugin));
+                format!("Plugin {name} installed - see Views in the menu")
+            }
+            Some(Err(e)) => format!("Plugin {name} could not be loaded: {e}"),
+            _ => format!("Plugin {name} is not installed"),
+        }
     }
 
     // ── Buffers ───────────────────────────────────────────────────────────

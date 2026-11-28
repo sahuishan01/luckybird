@@ -1,9 +1,9 @@
-//! Compile-time Rust plugins.
+//! Editor plugins: in-process ([`PluginRuntime`]) or loaded from a library.
 //!
-//! A plugin implements [`Plugin`] and registers keymaps and event handlers
-//! through [`PluginApi`]. Plugins are linked into the editor binary (enable
-//! them with Cargo features in `lb-app`), so they cost nothing at startup
-//! beyond their own code.
+//! A plugin implements [`Plugin`] and registers keys and commands through
+//! [`PluginApi`]. Installable plugins are shared libraries: they export the
+//! type with [`export_plugin!`] and the editor loads it through [`abi`], a
+//! small C interface carrying JSON.
 
 #![cfg_attr(
     not(test),
@@ -15,8 +15,12 @@
     )
 )]
 
+pub mod abi;
+pub mod export;
+#[cfg(feature = "host")]
+pub mod host;
 pub mod panel;
 pub mod runtime;
 
-pub use panel::{BufferInfo, Context, HostAction, Key, Layout, Panel, PanelRow, Tab};
+pub use panel::{ContextData, BufferInfo, Context, HostAction, Key, Layout, Panel, PanelRow, Tab};
 pub use runtime::{Plugin, PluginApi, PluginCommand, PluginRuntime};

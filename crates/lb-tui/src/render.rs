@@ -534,7 +534,7 @@ mod tests {
             rows: vec![crate::overlay::OverlayRow { text: "+ src/".into(), selectable: true }],
             selected: Some(0),
             input: None,
-            footer: "footer",
+            footer: "footer".into(),
         };
         let tabs = [
             TabItem { label: "one.rs".into(), active: true, selected: false },
@@ -568,7 +568,7 @@ mod tests {
             rows: Vec::new(),
             selected: None,
             input: Some("q".into()),
-            footer: "f",
+            footer: "f".into(),
         };
         let tabs = [TabItem { label: "a-very-long-file-name.rs".into(), active: true, selected: true }];
         for (w, h) in [(1, 1), (10, 2), (31, 4), (40, 5)] {

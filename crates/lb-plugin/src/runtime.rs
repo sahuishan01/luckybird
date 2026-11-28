@@ -50,6 +50,15 @@ pub struct PluginApi {
 }
 
 impl PluginApi {
+    /// The `(chord, command)` pairs bound so far.
+    pub fn key_bindings(&self) -> Vec<(String, String)> {
+        self.keymap.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    pub fn commands(&self) -> &[PluginCommand] {
+        &self.commands
+    }
+
     /// Bind `chord` to the command called `command`.
     pub fn bind_key(&mut self, chord: impl Into<String>, command: impl Into<String>) {
         self.keymap.insert(chord.into(), command.into());
@@ -114,6 +123,11 @@ impl PluginRuntime {
         let index = *self.owners.get(command)?;
         let plugin = self.plugins.get_mut(index)?;
         Some(plugin.run_command(command, context))
+    }
+
+    /// Names of the registered plugins.
+    pub fn names(&self) -> Vec<&'static str> {
+        self.plugins.iter().map(|p| p.name()).collect()
     }
 
     pub fn has_focus(&self) -> bool {
