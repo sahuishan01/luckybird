@@ -19,3 +19,6 @@ impl PluginRuntime { fn new() -> Self; fn register(&mut self, &dyn Plugin);
 
 ## Not in scope
 - Handlers with editor access (buffers, commands). Add when the first real plugin needs it, not before.
+
+## Panels (added with lb-explorer)
+`panel.rs` holds the host/plugin types: `Key`, `Context`, `HostAction`, `Panel`, `Tab`, `Layout`. A plugin may implement `run_command`, `wants_keys`, `handle_key` and `layout`; it never touches editor state directly, it returns `HostAction`s. `lb-plugin` must not depend on `lb-tui` or `lb-app`. `layout` runs every frame, so plugins cache anything that needs IO.

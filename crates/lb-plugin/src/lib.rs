@@ -15,6 +15,8 @@
     )
 )]
 
+pub mod panel;
 pub mod runtime;
 
-pub use runtime::{Plugin, PluginApi, PluginRuntime};
+pub use panel::{BufferInfo, Context, HostAction, Key, Layout, Panel, PanelRow, Tab};
+pub use runtime::{Plugin, PluginApi, PluginCommand, PluginRuntime};

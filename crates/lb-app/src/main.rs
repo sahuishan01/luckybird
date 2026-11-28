@@ -114,7 +114,10 @@ async fn main() -> anyhow::Result<()> {
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let lsp = LspManager::new(lsp_cache_dir(), workspace_root);
-    let plugins = PluginRuntime::new();
+    #[allow(unused_mut)] // not mutated when every plugin feature is off
+    let mut plugins = PluginRuntime::new();
+    #[cfg(feature = "explorer")]
+    plugins.register(Box::new(lb_explorer::Explorer::new()));
     if !config.plugins.is_empty() {
         tracing::warn!("[[plugin]] entries are ignored: plugins are compiled in as Rust crates");
     }

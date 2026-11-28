@@ -52,12 +52,40 @@ pub fn render(model: &OverlayModel, area: Rect, buf: &mut RatBuf) {
     let inner = block.inner(rect);
     block.render(rect, buf);
 
-    let inner_w = inner.width as usize;
+    draw_rows(model, Rect { height: visible as u16, ..inner }, buf);
+    draw_input_and_footer(model, Rect { y: inner.y + visible as u16, height: extras, ..inner }, buf);
+}
+
+/// Draw `model` as a left-hand panel filling `area`, with a divider on the right.
+pub fn render_sidebar(model: &OverlayModel, area: Rect, buf: &mut RatBuf) {
+    let base = Style::new().bg(Color::Rgb(24, 28, 38)).fg(Color::White);
+    Clear.render(area, buf);
+    let block = Block::default()
+        .borders(Borders::RIGHT)
+        .style(base)
+        .border_style(Style::new().fg(Color::Rgb(70, 80, 100)));
+    let inner = block.inner(area);
+    block.render(area, buf);
+    if inner.height < 3 || inner.width < 4 {
+        return;
+    }
+    let extras = 1 + u16::from(model.input.is_some());
+    let visible = inner.height.saturating_sub(extras) as usize;
+    draw_rows(model, Rect { height: visible as u16, ..inner }, buf);
+    draw_input_and_footer(model, Rect { y: inner.y + visible as u16, height: extras, ..inner }, buf);
+}
+
+/// Draw the rows, scrolled so the selected one is visible.
+fn draw_rows(model: &OverlayModel, area: Rect, buf: &mut RatBuf) {
+    let width = area.width as usize;
+    let visible = area.height as usize;
     let selected = model.selected.unwrap_or(0);
-    let first = selected.saturating_sub(visible.saturating_sub(1)).min(model.rows.len().saturating_sub(visible));
+    let first = selected
+        .saturating_sub(visible.saturating_sub(1))
+        .min(model.rows.len().saturating_sub(visible));
 
     for (i, row) in model.rows.iter().enumerate().skip(first).take(visible) {
-        let y = inner.y + (i - first) as u16;
+        let y = area.y + (i - first) as u16;
         let is_sel = model.selected == Some(i);
         let (prefix, style) = if !row.selectable {
             ("", Style::new().fg(Color::Rgb(130, 140, 160)).add_modifier(Modifier::BOLD))
@@ -66,19 +94,22 @@ pub fn render(model: &OverlayModel, area: Rect, buf: &mut RatBuf) {
         } else {
             ("  ", Style::new())
         };
-        let text: String = format!("{prefix}{}", row.text).chars().take(inner_w).collect();
-        buf.set_string(inner.x, y, " ".repeat(inner_w), style);
-        buf.set_string(inner.x, y, text, style);
+        let text: String = format!("{prefix}{}", row.text).chars().take(width).collect();
+        buf.set_string(area.x, y, " ".repeat(width), style);
+        buf.set_string(area.x, y, text, style);
     }
+}
 
-    let mut y = inner.y + visible as u16;
+fn draw_input_and_footer(model: &OverlayModel, area: Rect, buf: &mut RatBuf) {
+    let width = area.width as usize;
+    let mut y = area.y;
     if let Some(input) = &model.input {
-        let shown: String = format!("> {input}_").chars().take(inner_w).collect();
-        buf.set_string(inner.x, y, shown, Style::new().fg(Color::Yellow));
+        let shown: String = format!("> {input}_").chars().take(width).collect();
+        buf.set_string(area.x, y, shown, Style::new().fg(Color::Yellow));
         y += 1;
     }
-    let footer: String = model.footer.chars().take(inner_w).collect();
-    buf.set_string(inner.x, y, footer, Style::new().fg(Color::Rgb(130, 140, 160)));
+    let footer: String = model.footer.chars().take(width).collect();
+    buf.set_string(area.x, y, footer, Style::new().fg(Color::Rgb(130, 140, 160)));
 }
 
 #[cfg(test)]

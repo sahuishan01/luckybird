@@ -142,6 +142,8 @@ impl KeyMap {
             ("ctrl-n",         "new_buffer"),
             ("ctrl-tab",       "next_buffer"),
             ("ctrl-shift-tab", "prev_buffer"),
+            ("alt-n",          "next_buffer"),
+            ("alt-p",          "prev_buffer"),
 
             // ── Insert mode ──────────────────────────────────────────────
             ("insert:escape",  "enter_normal_mode"),

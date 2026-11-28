@@ -33,6 +33,11 @@ pub enum Command {
     // ── File I/O ───────────────────────────────────────────────────────────
     Save,
     Reload,
+
+    // ── Buffers ────────────────────────────────────────────────────────────
+    NextBuffer,
+    PrevBuffer,
+    CloseBuffer,
     OpenFile(String),
 
     // ── Session ────────────────────────────────────────────────────────────
@@ -88,6 +93,9 @@ pub fn from_name(name: &str) -> Option<Command> {
         "redo"                => Some(Command::Redo),
         "save"                => Some(Command::Save),
         "reload"              => Some(Command::Reload),
+        "next_buffer"         => Some(Command::NextBuffer),
+        "prev_buffer"         => Some(Command::PrevBuffer),
+        "close_buffer"        => Some(Command::CloseBuffer),
         "quit"                => Some(Command::Quit),
         "force_quit"          => Some(Command::ForceQuit),
         "hover"               => Some(Command::Hover),

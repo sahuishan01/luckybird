@@ -775,6 +775,7 @@ dependencies = [
  "dirs",
  "lb-config",
  "lb-core",
+ "lb-explorer",
  "lb-lsp",
  "lb-lspmgr",
  "lb-plugin",
@@ -803,6 +804,13 @@ dependencies = [
  "criterion",
  "ropey",
  "smallvec",
+]
+
+[[package]]
+name = "lb-explorer"
+version = "0.1.0"
+dependencies = [
+ "lb-plugin",
 ]
 
 [[package]]

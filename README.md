@@ -80,11 +80,15 @@ stateDiagram-v2
 | `u` / `Ctrl-r` | ↩️ Undo / redo (`Ctrl-Z` and `Ctrl-Y` work in any mode) |
 | `Ctrl-S` | 💾 Save |
 | `F5` | 🔄 Reload from disk |
+| `Ctrl-E` | 📁 File explorer |
+| `Ctrl-B` | 📚 Open buffers |
+| `Alt-N` / `Alt-P` | Next / previous buffer |
+| `Ctrl-W` | Close the buffer (twice if it has unsaved changes) |
 | `Ctrl-Space` or `F1` | 🔎 Actions menu |
 | `q` or `Ctrl-Q` | 🚪 Quit (asks first if there are unsaved changes) |
 | `F10` | Force quit |
 
-Some chords (file picker, command palette, search, clipboard, multiple buffers) are reserved but not implemented yet. They show "not yet implemented" in the status bar. See [SHORTCUTS.md](SHORTCUTS.md) for the full list, chord syntax and the actions menu.
+Some chords (file picker, command palette, search, clipboard) are reserved but not implemented yet. They show "not yet implemented" in the status bar. See [SHORTCUTS.md](SHORTCUTS.md) for the full list, chord syntax and the actions menu.
 
 ---
 
@@ -133,6 +137,8 @@ flowchart TB
     APP -. "on first use" .-> LSP["🧠 lb-lsp<br/>LSP client"]
     LSP --> MGR["📦 lb-lspmgr<br/>find, download, spawn servers"]
     APP -. "on first use" .-> PLG["🔌 lb-plugin<br/>compile-time plugins"]
+    APP --> EXP["📁 lb-explorer<br/>file explorer and buffers"]
+    EXP --> PLG
 ```
 
 | Crate | Role |
@@ -143,7 +149,8 @@ flowchart TB
 | `lb-syntax` | Grammar loading and tree-sitter highlighting |
 | `lb-lsp` | LSP client and transport |
 | `lb-lspmgr` | Server registry, verified downloads, resolution and spawning |
-| `lb-plugin` | Plugin trait, key bindings and event hooks |
+| `lb-plugin` | Plugin trait, commands, key bindings, panels and event hooks |
+| `lb-explorer` | File explorer and buffer switcher plugin (default feature `explorer`) |
 | `lb-app` | The `luckybird` binary |
 
 `vendor/tree-sitter` is a patched copy of tree-sitter 0.25.10 that uses `regex-lite` to save about 400 KB.

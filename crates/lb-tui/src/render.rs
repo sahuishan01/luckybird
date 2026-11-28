@@ -41,6 +41,15 @@ pub enum DiagnosticSeverity {
     Hint,
 }
 
+/// One entry of the top buffer bar.
+#[derive(Debug, Clone)]
+pub struct TabItem {
+    pub label: String,
+    pub active: bool,
+    /// Highlighted by keyboard focus.
+    pub selected: bool,
+}
+
 // ─── View ────────────────────────────────────────────────────────────────────
 
 /// Everything the render layer needs for one frame. Built per-frame by lb-app;
@@ -57,6 +66,12 @@ pub struct View<'a> {
     pub scroll_offset: usize,
     /// Overlay card drawn on top of the editor, if open.
     pub overlay: Option<&'a OverlayModel>,
+    /// Left-hand panel, if shown.
+    pub sidebar: Option<&'a OverlayModel>,
+    /// One-row bar of open buffers above the text, if shown.
+    pub tabs: Option<&'a [TabItem]>,
+    /// Set while a panel has keyboard focus.
+    pub hide_cursor: bool,
 }
 
 // ─── Editor widget ───────────────────────────────────────────────────────────
@@ -75,22 +90,86 @@ impl<'a> EditorWidget<'a> {
 
 impl Widget for EditorWidget<'_> {
     fn render(self, area: Rect, buf: &mut RatBuf) {
-        // Split: content rows + status row + hint row
-        let areas = Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
-
-        match areas.as_ref() {
-            [content_area, status_area, hint_area] => {
-                render_content(self.view, *content_area, buf);
-                render_statusline(&self.view.status, *status_area, buf);
-                render_hints(&self.view.status, *hint_area, buf);
-            }
-            _ => {}
+        let areas = areas(self.view, area);
+        if let (Some(rect), Some(tabs)) = (areas.tabs, self.view.tabs) {
+            render_tabs(tabs, rect, buf);
         }
+        if let (Some(rect), Some(model)) = (areas.sidebar, self.view.sidebar) {
+            overlay::render_sidebar(model, rect, buf);
+        }
+        render_content(self.view, areas.text, buf);
+        render_statusline(&self.view.status, areas.status, buf);
+        render_hints(&self.view.status, areas.hint, buf);
+    }
+}
+
+/// Where each part of the screen goes.
+struct Areas {
+    tabs: Option<Rect>,
+    sidebar: Option<Rect>,
+    text: Rect,
+    status: Rect,
+    hint: Rect,
+}
+
+const SIDEBAR_MAX_WIDTH: u16 = 32;
+/// Terminals narrower than this have no room for a sidebar.
+const SIDEBAR_MIN_SCREEN: u16 = 30;
+
+fn areas(view: &View, area: Rect) -> Areas {
+    let tab_rows = u16::from(view.tabs.is_some() && area.height > 3);
+    let body_height = area.height.saturating_sub(2 + tab_rows);
+    let row = |y: u16| Rect { y: area.y + y, height: u16::from(y < area.height), ..area };
+
+    let body = Rect { y: area.y + tab_rows, height: body_height, ..area };
+    let side_width = if view.sidebar.is_some() && area.width >= SIDEBAR_MIN_SCREEN {
+        SIDEBAR_MAX_WIDTH.min(area.width / 3)
+    } else {
+        0
+    };
+
+    Areas {
+        tabs: (tab_rows > 0).then(|| row(0)),
+        sidebar: (side_width > 0).then(|| Rect { width: side_width, ..body }),
+        text: Rect { x: body.x + side_width, width: body.width - side_width, ..body },
+        status: row(tab_rows + body_height),
+        hint: row(tab_rows + body_height + 1),
+    }
+}
+
+fn render_tabs(tabs: &[TabItem], area: Rect, buf: &mut RatBuf) {
+    let bar = Style::new().bg(Color::Rgb(24, 28, 38)).fg(Color::Rgb(150, 160, 180));
+    buf.set_string(area.x, area.y, " ".repeat(area.width as usize), bar);
+
+    // Scroll so the focused tab (or else the active one) is on screen.
+    let target = tabs
+        .iter()
+        .position(|t| t.selected)
+        .or_else(|| tabs.iter().position(|t| t.active))
+        .unwrap_or(0);
+    let width_of = |t: &TabItem| t.label.width() as u16 + 3;
+    let mut first = 0;
+    while first < target
+        && tabs.iter().take(target + 1).skip(first).map(width_of).sum::<u16>() > area.width
+    {
+        first += 1;
+    }
+
+    let mut x = area.x;
+    for tab in tabs.iter().skip(first) {
+        if x >= area.right() {
+            break;
+        }
+        let style = if tab.selected {
+            Style::new().bg(Color::Rgb(70, 90, 140)).fg(Color::White).add_modifier(Modifier::BOLD)
+        } else if tab.active {
+            Style::new().bg(Color::Rgb(50, 60, 80)).fg(Color::White)
+        } else {
+            bar
+        };
+        let text = format!(" {} ", tab.label);
+        buf.set_stringn(x, area.y, &text, (area.right() - x) as usize, style);
+        x = x.saturating_add(width_of(tab));
     }
 }
 
@@ -105,9 +184,12 @@ pub fn render_frame(frame: &mut Frame, view: &View) {
         overlay::render(model, area, frame.buffer_mut());
         return;
     }
+    if view.hide_cursor {
+        return;
+    }
 
     // Position the terminal cursor.
-    if let Some(pos) = cursor_screen_pos(view, area) {
+    if let Some(pos) = cursor_screen_pos(view, areas(view, area).text) {
         frame.set_cursor_position(pos);
     }
 }
@@ -289,6 +371,9 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
 // ─── Status line ─────────────────────────────────────────────────────────────
 
 fn render_statusline(status: &StatusLine, area: Rect, buf: &mut RatBuf) {
+    if area.height == 0 {
+        return;
+    }
     let bg = Style::new().bg(Color::Rgb(50, 60, 80)).fg(Color::White);
 
     // Fill background
@@ -310,6 +395,9 @@ fn render_statusline(status: &StatusLine, area: Rect, buf: &mut RatBuf) {
 }
 
 fn render_hints(status: &StatusLine, area: Rect, buf: &mut RatBuf) {
+    if area.height == 0 {
+        return;
+    }
     let style = Style::new().bg(Color::Rgb(30, 36, 48)).fg(Color::Rgb(150, 160, 180));
     let filler = " ".repeat(area.width as usize);
     buf.set_string(area.left(), area.top(), &filler, style);
@@ -343,7 +431,7 @@ fn cursor_screen_pos(view: &View, area: Rect) -> Option<ratatui::layout::Positio
         return None;
     }
     let screen_row = cursor_line - view.scroll_offset;
-    let content_height = area.height.saturating_sub(2) as usize; // minus status and hint rows
+    let content_height = area.height as usize; // `area` is the text area only
     if screen_row >= content_height {
         return None;
     }
@@ -360,7 +448,7 @@ fn cursor_screen_pos(view: &View, area: Rect) -> Option<ratatui::layout::Positio
     let visual_col = byte_to_visual_col(line_text, col_byte);
 
     Some(ratatui::layout::Position {
-        x: area.left() + gutter_w + visual_col,
+        x: area.left().saturating_add(gutter_w).saturating_add(visual_col),
         y: area.top() + screen_row as u16,
     })
 }
@@ -393,6 +481,9 @@ mod tests {
             status,
             scroll_offset: 0,
             overlay: None,
+            sidebar: None,
+            tabs: None,
+            hide_cursor: false,
         }
     }
 
@@ -432,6 +523,61 @@ mod tests {
         assert_eq!(fg(4, 0), purple, "'f' of def");
         assert_ne!(fg(6, 0), purple, "'f' after the keyword");
         assert_eq!(fg(2 + 4, 1), purple, "'r' of return");
+    }
+
+    #[test]
+    fn sidebar_and_tabs_shift_the_text_area() {
+        let buf = Buffer::from_str("hello\nworld\n");
+        let sel = Selection::point(0);
+        let panel = OverlayModel {
+            title: "Explorer".into(),
+            rows: vec![crate::overlay::OverlayRow { text: "+ src/".into(), selectable: true }],
+            selected: Some(0),
+            input: None,
+            footer: "footer",
+        };
+        let tabs = [
+            TabItem { label: "one.rs".into(), active: true, selected: false },
+            TabItem { label: "two.py".into(), active: false, selected: false },
+        ];
+        let mut view = test_view(&buf, &sel, StatusLine::new());
+        view.sidebar = Some(&panel);
+        view.tabs = Some(&tabs);
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal.draw(|f| render_frame(f, &view)).unwrap();
+        let out = terminal.backend().buffer().clone();
+        let line = |y: u16| (0..60).map(|x| out[(x, y)].symbol().to_owned()).collect::<String>();
+
+        assert!(line(0).contains(" one.rs ") && line(0).contains(" two.py "));
+        // Sidebar is a third of the screen: 20 columns, text starts after it.
+        assert!(line(1).starts_with("> + src/"), "{}", line(1));
+        let column = line(1).find("hello").map(|byte| line(1)[..byte].chars().count());
+        assert_eq!(column, Some(22), "{}", line(1));
+        assert!(line(8).contains("[No Name]"), "status row: {}", line(8));
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (22, 1));
+    }
+
+    #[test]
+    fn tiny_screen_with_panels_does_not_panic() {
+        let buf = Buffer::from_str("x\n");
+        let sel = Selection::point(0);
+        let panel = OverlayModel {
+            title: "E".into(),
+            rows: Vec::new(),
+            selected: None,
+            input: Some("q".into()),
+            footer: "f",
+        };
+        let tabs = [TabItem { label: "a-very-long-file-name.rs".into(), active: true, selected: true }];
+        for (w, h) in [(1, 1), (10, 2), (31, 4), (40, 5)] {
+            let mut view = test_view(&buf, &sel, StatusLine::new());
+            view.sidebar = Some(&panel);
+            view.tabs = Some(&tabs);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|f| render_frame(f, &view)).unwrap();
+        }
     }
 
     #[test]

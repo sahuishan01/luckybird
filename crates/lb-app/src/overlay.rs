@@ -1,6 +1,7 @@
 //! The actions overlay: a searchable menu (`Ctrl-Space` or `F1`), language
 //! pickers and one-line prompts. In lists, typing filters the entries.
 
+use lb_plugin::PluginCommand;
 use lb_tui::{KeyCode, KeyEvent2, OverlayModel, OverlayRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,8 +14,11 @@ pub enum MenuAction {
     InstallServer,
     Quit,
     ForceQuit,
+    /// A command offered by a plugin.
+    Plugin(&'static str),
 }
 
+#[derive(Clone, Copy)]
 struct MenuEntry {
     section: &'static str,
     label: &'static str,
@@ -47,7 +51,7 @@ pub enum InputKind {
 #[derive(Debug)]
 pub enum Overlay {
     /// `selected` indexes the entries that match `query`.
-    Menu { query: String, selected: usize },
+    Menu { extra: Vec<PluginCommand>, query: String, selected: usize },
     Pick { kind: PickKind, items: Vec<String>, query: String, selected: usize },
     Input { kind: InputKind, text: String },
 }
@@ -68,8 +72,13 @@ fn matches(query: &str, text: &str) -> bool {
     query.split_whitespace().all(|word| text.contains(&word.to_lowercase()))
 }
 
-fn visible_menu(query: &str) -> Vec<&'static MenuEntry> {
-    MENU.iter().filter(|e| matches(query, e.label)).collect()
+fn visible_menu(query: &str, extra: &[PluginCommand]) -> Vec<MenuEntry> {
+    let plugins = extra.iter().map(|c| MenuEntry {
+        section: "Views",
+        label: c.title,
+        action: MenuAction::Plugin(c.name),
+    });
+    MENU.iter().copied().chain(plugins).filter(|e| matches(query, e.label)).collect()
 }
 
 fn visible_items<'a>(items: &'a [String], query: &str) -> Vec<&'a String> {
@@ -77,8 +86,9 @@ fn visible_items<'a>(items: &'a [String], query: &str) -> Vec<&'a String> {
 }
 
 impl Overlay {
-    pub fn menu() -> Self {
-        Overlay::Menu { query: String::new(), selected: 0 }
+    /// The actions menu, with `plugins` commands listed under "Views".
+    pub fn menu(plugins: &[PluginCommand]) -> Self {
+        Overlay::Menu { extra: plugins.to_vec(), query: String::new(), selected: 0 }
     }
 
     pub fn pick(kind: PickKind, mut items: Vec<String>) -> Self {
@@ -115,12 +125,12 @@ impl Overlay {
                 }
                 _ => Outcome::Stay,
             },
-            Overlay::Menu { query, selected } => {
-                let count = visible_menu(query).len();
+            Overlay::Menu { extra, query, selected } => {
+                let count = visible_menu(query, extra).len();
                 match edit_list(key, query, selected, count) {
                     ListKey::Handled => Outcome::Stay,
                     ListKey::Close => Outcome::Close,
-                    ListKey::Enter => visible_menu(query)
+                    ListKey::Enter => visible_menu(query, extra)
                         .get(*selected)
                         .map_or(Outcome::Stay, |e| Outcome::Action(e.action)),
                 }
@@ -141,11 +151,11 @@ impl Overlay {
     pub fn model(&self) -> OverlayModel {
         const FOOTER: &str = "type to filter  Up/Down move  Enter select  Esc back";
         match self {
-            Overlay::Menu { query, selected } => {
+            Overlay::Menu { extra, query, selected } => {
                 let mut rows = Vec::new();
                 let mut selected_row = None;
                 let mut section = "";
-                for (i, entry) in visible_menu(query).into_iter().enumerate() {
+                for (i, entry) in visible_menu(query, extra).into_iter().enumerate() {
                     if entry.section != section {
                         section = entry.section;
                         rows.push(OverlayRow { text: section.to_owned(), selectable: false });
@@ -284,7 +294,7 @@ mod tests {
 
     #[test]
     fn typing_filters_the_menu() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "save");
         let labels: Vec<_> = o.model().rows.into_iter().filter(|r| r.selectable).map(|r| r.text).collect();
         assert_eq!(labels, vec!["Save", "Save as..."]);
@@ -301,14 +311,14 @@ mod tests {
 
     #[test]
     fn enter_picks_from_the_filtered_list() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "open");
         assert_eq!(o.handle_key(&key(KeyCode::Enter)), Outcome::Action(MenuAction::Open));
     }
 
     #[test]
     fn arrows_tab_and_ctrl_keys_move_and_wrap() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         o.handle_key(&key(KeyCode::Down));
         assert!(matches!(o, Overlay::Menu { selected: 1, .. }));
         o.handle_key(&ctrl('n'));
@@ -323,14 +333,14 @@ mod tests {
 
     #[test]
     fn letters_j_and_k_are_search_text_not_navigation() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         o.handle_key(&ch('j'));
-        assert!(matches!(&o, Overlay::Menu { query, selected: 0 } if query == "j"));
+        assert!(matches!(&o, Overlay::Menu { query, selected: 0, .. } if query == "j"));
     }
 
     #[test]
     fn escape_clears_the_query_then_closes() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "qu");
         assert_eq!(o.handle_key(&key(KeyCode::Escape)), Outcome::Stay);
         assert!(matches!(&o, Overlay::Menu { query, .. } if query.is_empty()));
@@ -339,7 +349,7 @@ mod tests {
 
     #[test]
     fn backspace_edits_the_query() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "sx");
         o.handle_key(&key(KeyCode::Backspace));
         assert!(matches!(&o, Overlay::Menu { query, .. } if query == "s"));
@@ -347,21 +357,21 @@ mod tests {
 
     #[test]
     fn f1_and_ctrl_space_close() {
-        assert_eq!(Overlay::menu().handle_key(&key(KeyCode::F(1))), Outcome::Close);
-        assert_eq!(Overlay::menu().handle_key(&ctrl(' ')), Outcome::Close);
-        assert_eq!(Overlay::menu().handle_key(&key(KeyCode::Null)), Outcome::Close);
+        assert_eq!(Overlay::menu(&[]).handle_key(&key(KeyCode::F(1))), Outcome::Close);
+        assert_eq!(Overlay::menu(&[]).handle_key(&ctrl(' ')), Outcome::Close);
+        assert_eq!(Overlay::menu(&[]).handle_key(&key(KeyCode::Null)), Outcome::Close);
     }
 
     #[test]
     fn space_is_typed_into_the_search() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "save as");
         assert_eq!(o.handle_key(&key(KeyCode::Enter)), Outcome::Action(MenuAction::SaveAs));
     }
 
     #[test]
     fn no_matches_shows_a_notice_and_enter_does_nothing() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "zzz");
         let model = o.model();
         assert_eq!(model.rows.len(), 1);
@@ -371,10 +381,22 @@ mod tests {
 
     #[test]
     fn menu_hides_sections_without_matches() {
-        let mut o = Overlay::menu();
+        let mut o = Overlay::menu(&[]);
         type_text(&mut o, "quit");
         let headers: Vec<_> = o.model().rows.into_iter().filter(|r| !r.selectable).map(|r| r.text).collect();
         assert_eq!(headers, vec!["Session"]);
+    }
+
+    #[test]
+    fn plugin_commands_are_listed_and_searchable() {
+        let commands = [PluginCommand { name: "explorer.toggle", title: "File explorer" }];
+        let mut o = Overlay::menu(&commands);
+        assert!(o.model().rows.iter().any(|r| !r.selectable && r.text == "Views"));
+        type_text(&mut o, "explorer");
+        assert_eq!(
+            o.handle_key(&key(KeyCode::Enter)),
+            Outcome::Action(MenuAction::Plugin("explorer.toggle"))
+        );
     }
 
     #[test]

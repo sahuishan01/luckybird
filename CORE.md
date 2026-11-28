@@ -47,7 +47,8 @@ lb-app  ─┬─→ lb-core
          ├─→ lb-syntax   ─→ lb-core
          ├─→ lb-lsp      ─→ lb-core
          ├─→ lb-lspmgr   ─→ lb-config
-         └─→ lb-plugin   ─→ lb-core, lb-config
+         ├─→ lb-plugin
+         └─→ lb-explorer ─→ lb-plugin   (optional feature)
 ```
 
 - `lb-core` depends on nothing internal.
@@ -116,7 +117,7 @@ After every dependency change, run `cargo bloat --release --crates -n 20` and pa
 
 ## 5. Scope discipline
 
-- **Don't add features the plan doesn't require.** No file-tree sidebar in v1. No git integration in v1. No DAP. No tabs UI (use buffer list). No telemetry, ever.
+- **Don't add features the plan doesn't require.** The file explorer and buffer switcher exist only as the optional `lb-explorer` plugin (sidebar, overlay and buffer bar are user-selectable there). No git integration in v1. No DAP. No telemetry, ever.
 - **Don't refactor adjacent code** when fixing a bug. Open a separate task with its own `LB-` ID.
 - **Don't add abstractions for hypothetical future cases.** Three concrete uses justify a trait; one or two do not.
 - **Delete dead code.** No `#[allow(dead_code)]` to silence warnings. If it's not used, remove it.

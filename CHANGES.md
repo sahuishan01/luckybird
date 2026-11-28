@@ -656,3 +656,31 @@ User asked for Ctrl-Space instead of Space and for searchable options.
 
 ### Follow-ups
 - Ctrl-Space was not tested on a real terminal; F1 is the fallback.
+
+---
+
+## LB-0025 — File explorer and buffer plugin
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-explorer (new), lb-plugin, lb-tui, lb-app, lb-config
+- **Agent**: Claude
+
+### What changed
+- `lb-plugin`: plugins can offer commands, take keyboard focus, draw a sidebar / overlay / top bar and ask the host to open, switch or close buffers.
+- New `lb-explorer` crate (feature `explorer`, on by default): file tree as sidebar or searchable overlay; buffers as overlay, top bar or sidebar section; `Ctrl-T` switches style.
+- `lb-tui`: `View` gains `sidebar`, `tabs` and `hide_cursor`; status/hint rows no longer draw outside a 1-row terminal.
+- `lb-app`: next/previous/close buffer work (`Alt-N`, `Alt-P`, `Ctrl-W`); opening an already-open file switches to it; the actions menu lists plugin commands under "Views".
+- CORE.md section 5 updated: explorer and buffer bar are allowed as the optional plugin.
+
+### Why
+User asked for a file explorer view and a buffer system as a plugin, with a choice of layouts.
+
+### Budget impact
+- Binary delta: +50 KB (1,126,912 -> about 1,178,000 bytes)
+- Startup delta: not measured (no directory is read until the explorer opens)
+- RSS delta: not measured
+- New deps: none
+
+### Follow-ups
+- Not tried in a real terminal.
+- Panel styles are not saved between sessions; no create/rename/delete in the explorer.

@@ -142,3 +142,24 @@ The language pickers work the same way.
 | Quit / Quit without saving | Leave the editor |
 
 Installs run in the background and report in the status line. Reopen a file afterwards to get highlighting.
+
+## File explorer and buffers
+
+Provided by the `lb-explorer` plugin; also listed under **Views** in the actions menu.
+
+| Key | Action |
+|-----|--------|
+| `Ctrl-E` | Open / focus the file explorer; press again to close it |
+| `Ctrl-B` | Open / focus the buffer list; press again to close it |
+| `Ctrl-T` | While a panel has focus: switch its style (explorer: sidebar / overlay; buffers: overlay / top bar / sidebar) |
+| `Alt-N` / `Alt-P` | Next / previous buffer |
+| `Ctrl-W` | Close the current buffer (press twice to discard unsaved changes) |
+| `Esc` | Clear the search, then return to the editor |
+
+**Sidebar tree:** `j` / `k` move, `Enter` opens a file or toggles a folder, `l` / `h` expand / collapse (`h` on a file jumps to its folder), `/` searches all files, `r` re-reads the disk, `q` returns to the editor. The sidebar stays visible after opening a file.
+
+**Overlays** (explorer or buffers): type to filter, arrows or `Ctrl-J` / `Ctrl-K` move, `Enter` opens, `Ctrl-X` closes a buffer.
+
+**Top bar and sidebar buffer list:** `h` / `l` or `j` / `k` move, `Enter` switches, `x` closes.
+
+`.git`, `target` and `node_modules` folders are not listed. Chosen styles last until you quit.

@@ -10,11 +10,11 @@ use lb_core::{
 };
 use lb_lsp::ServerEvent;
 use lb_lspmgr::LspManager;
-use lb_plugin::PluginRuntime;
+use lb_plugin::{BufferInfo, Context as PluginContext, HostAction, Key, PluginRuntime};
 use lb_syntax::{SyntaxLayer, SyntaxManager};
 use lb_tui::{
-    render::{DiagnosticSeverity as TuiSev, Highlight as TuiHighlight, View},
-    EditorEvent, KeyCode, KeyEvent2, StatusLine, Tui,
+    render::{DiagnosticSeverity as TuiSev, Highlight as TuiHighlight, TabItem, View},
+    EditorEvent, KeyCode, KeyEvent2, OverlayModel, OverlayRow, StatusLine, Tui,
 };
 use lsp_types::DiagnosticSeverity as LspSev;
 use tracing::{debug, warn};
@@ -147,6 +147,12 @@ pub struct App {
     pub mode: Mode,
     /// Open actions overlay, if any.
     pub overlay: Option<Overlay>,
+    /// Directory the editor was started in; the file explorer lists it.
+    root: PathBuf,
+    /// Whether the last frame had a buffer bar, which costs one text row.
+    tabs_shown: bool,
+    /// Buffer awaiting a second close request because it has unsaved changes.
+    close_armed: Option<usize>,
     installer: Installer,
 }
 
@@ -176,6 +182,9 @@ impl App {
             quit_armed: false,
             mode: Mode::Normal,
             overlay: None,
+            root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            tabs_shown: false,
+            close_armed: None,
             installer,
         }
     }
@@ -183,6 +192,14 @@ impl App {
     // ── File I/O ──────────────────────────────────────────────────────────
 
     pub fn open_file(&mut self, path: PathBuf) -> anyhow::Result<()> {
+        let open = self
+            .buffers
+            .iter()
+            .position(|b| b.path.as_deref().is_some_and(|p| same_file(p, &path)));
+        if let Some(index) = open {
+            self.switch_buffer(index);
+            return Ok(());
+        }
         let (text, is_new) = match std::fs::read_to_string(&path) {
             Ok(text) => (text, false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
@@ -390,8 +407,109 @@ impl App {
             }
             MenuAction::Quit => return self.execute(Command::Quit),
             MenuAction::ForceQuit => return self.execute(Command::ForceQuit),
+            MenuAction::Plugin(command) => {
+                self.run_plugin_command(command)?;
+            }
         }
         Ok(false)
+    }
+
+    // ── Plugins ───────────────────────────────────────────────────────────
+
+    fn buffer_infos(&self) -> Vec<BufferInfo> {
+        self.buffers
+            .iter()
+            .map(|b| BufferInfo { name: b.display_name(), path: b.path.clone(), dirty: b.dirty })
+            .collect()
+    }
+
+    /// Run a command owned by a plugin. Returns `false` if no plugin has it.
+    fn run_plugin_command(&mut self, command: &str) -> anyhow::Result<bool> {
+        let infos = self.buffer_infos();
+        let context = PluginContext { root: &self.root, buffers: &infos, active: self.active };
+        match self.plugins.run_command(command, &context) {
+            Some(actions) => {
+                self.apply_host_actions(actions)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Give `key` to the focused plugin, unless it is an editor-wide shortcut.
+    fn plugin_key(&mut self, key: &KeyEvent2, chord: &str) -> anyhow::Result<bool> {
+        const EDITOR_WIDE: [&str; 5] = ["ctrl-q", "ctrl-s", "f10", "alt-n", "alt-p"];
+        if !self.plugins.has_focus() || EDITOR_WIDE.contains(&chord) {
+            return Ok(false);
+        }
+        if let Some(key) = to_plugin_key(key) {
+            let infos = self.buffer_infos();
+            let context = PluginContext { root: &self.root, buffers: &infos, active: self.active };
+            if let Some(actions) = self.plugins.handle_key(key, &context) {
+                self.apply_host_actions(actions)?;
+            }
+        }
+        // Keys the plugin cannot represent are swallowed, not typed into the text.
+        Ok(true)
+    }
+
+    fn apply_host_actions(&mut self, actions: Vec<HostAction>) -> anyhow::Result<()> {
+        for action in actions {
+            match action {
+                HostAction::Open(path) => self.open_file(path)?,
+                HostAction::SwitchBuffer(index) => self.switch_buffer(index),
+                HostAction::CloseBuffer(index) => self.close_buffer(index),
+                HostAction::Status(message) => self.status_msg = Some(message),
+            }
+        }
+        Ok(())
+    }
+
+    // ── Buffers ───────────────────────────────────────────────────────────
+
+    fn switch_buffer(&mut self, index: usize) {
+        if index < self.buffers.len() {
+            self.active = index;
+            self.ensure_cursor_visible();
+        }
+    }
+
+    /// Switch to the next (`step = 1`) or previous (`step = -1`) buffer.
+    fn cycle_buffer(&mut self, step: isize) {
+        let count = self.buffers.len() as isize;
+        let next = (self.active as isize + step).rem_euclid(count.max(1));
+        self.switch_buffer(next as usize);
+    }
+
+    /// Close a buffer. One with unsaved changes needs the request twice.
+    fn close_buffer(&mut self, index: usize) {
+        let Some(buf) = self.buffers.get(index) else {
+            return;
+        };
+        let name = buf.display_name();
+        if buf.dirty && self.close_armed != Some(index) {
+            self.close_armed = Some(index);
+            self.status_msg = Some(format!(
+                "{name} has unsaved changes - close again to discard them"
+            ));
+            return;
+        }
+        self.close_armed = None;
+        self.buffers.remove(index);
+        if self.buffers.is_empty() {
+            self.buffers.push(OpenBuffer::empty());
+        }
+        if self.active > index || self.active >= self.buffers.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.ensure_cursor_visible();
+        self.status_msg = Some(format!("Closed {name}"));
+    }
+
+    /// Rows left for text after the status, hint and buffer-bar rows.
+    fn text_height(&self) -> usize {
+        let (_, height) = self.tui.size().unwrap_or((80, 24));
+        usize::from(height.saturating_sub(2 + u16::from(self.tabs_shown)))
     }
 
     // ── Editing ───────────────────────────────────────────────────────────
@@ -499,8 +617,7 @@ impl App {
     }
 
     fn ensure_cursor_visible(&mut self) {
-        let (_, height) = self.tui.size().unwrap_or((80, 24));
-        let content_height = (height.saturating_sub(2)) as usize; // minus status and hint rows
+        let content_height = self.text_height();
         let buf = &mut self.buffers[self.active];
         let cursor_line = buf
             .buffer
@@ -546,12 +663,16 @@ impl App {
         let plain_f1 = matches!(key.code, KeyCode::F(1)) && !key.modifiers.ctrl && !key.modifiers.alt;
         if plain_f1 || crate::overlay::is_ctrl_space(&key) {
             self.status_msg = None;
-            self.overlay = Some(Overlay::menu());
+            self.overlay = Some(Overlay::menu(self.plugins.commands()));
             return Ok(false);
         }
         let chord = key_to_chord_str(&key);
         let mode_chord = format!("{}:{}", self.mode.prefix(), chord);
         tracing::info!(?key, mode = ?self.mode, chord = %chord, "key event");
+
+        if self.plugin_key(&key, &chord)? {
+            return Ok(false);
+        }
 
         // 1. Mode-prefixed binding wins (e.g. `normal:h`, `insert:escape`).
         if !chord.is_empty() {
@@ -582,9 +703,13 @@ impl App {
         }
 
         // 3. Plugin-registered keymaps (always global for now).
-        let plugin_cmd = self.plugins.command_for(&chord).and_then(from_name);
-        if let Some(cmd) = plugin_cmd {
-            return self.execute(cmd);
+        if let Some(command) = self.plugins.command_for(&chord).map(str::to_owned) {
+            if self.run_plugin_command(&command)? {
+                return Ok(false);
+            }
+            if let Some(cmd) = from_name(&command) {
+                return self.execute(cmd);
+            }
         }
 
         // 4. Default handling. In Normal mode unbound printable keys do
@@ -627,6 +752,9 @@ impl App {
         if !matches!(cmd, Command::Quit | Command::ForceQuit) {
             self.quit_armed = false;
         }
+        if !matches!(cmd, Command::CloseBuffer) {
+            self.close_armed = None;
+        }
         match cmd {
             Command::MoveLeft => {
                 self.apply_movement(move_char_left);
@@ -659,8 +787,7 @@ impl App {
                 self.apply_movement(move_doc_end);
             }
             Command::PageUp => {
-                let (_, h) = self.tui.size().unwrap_or((80, 24));
-                let page = (h.saturating_sub(2)) as usize;
+                let page = self.text_height();
                 let buf = &mut self.buffers[self.active];
                 let cursor = buf.selection.cursor();
                 let cur_line = buf.buffer.byte_to_line(cursor).unwrap_or(0);
@@ -670,8 +797,7 @@ impl App {
                 buf.scroll_offset = buf.scroll_offset.saturating_sub(page);
             }
             Command::PageDown => {
-                let (_, h) = self.tui.size().unwrap_or((80, 24));
-                let page = (h.saturating_sub(2)) as usize;
+                let page = self.text_height();
                 let buf = &mut self.buffers[self.active];
                 let cursor = buf.selection.cursor();
                 let cur_line = buf.buffer.byte_to_line(cursor).unwrap_or(0);
@@ -702,6 +828,9 @@ impl App {
             Command::Redo => self.redo()?,
             Command::Save => self.save_active()?,
             Command::Reload => self.reload_active()?,
+            Command::NextBuffer => self.cycle_buffer(1),
+            Command::PrevBuffer => self.cycle_buffer(-1),
+            Command::CloseBuffer => self.close_buffer(self.active),
             Command::Quit => {
                 if self.has_dirty_buffers() && !self.quit_armed {
                     self.quit_armed = true;
@@ -849,7 +978,21 @@ impl App {
 
         let highlights = syntax_spans;
 
-        let overlay_model = self.overlay.as_ref().map(Overlay::model);
+        let infos = self.buffer_infos();
+        let layout = self.plugins.layout(&PluginContext { root: &self.root, buffers: &infos, active });
+        let tabs: Option<Vec<TabItem>> = layout.tabs.map(|tabs| {
+            tabs.into_iter()
+                .map(|t| TabItem { label: t.label, active: t.active, selected: t.selected })
+                .collect()
+        });
+        self.tabs_shown = tabs.is_some();
+        let sidebar = layout.sidebar.map(panel_model);
+        // The actions menu sits above any plugin overlay.
+        let overlay_model = self
+            .overlay
+            .as_ref()
+            .map(Overlay::model)
+            .or_else(|| layout.overlay.map(panel_model));
         let view = View {
             buffer: &buffer,
             selection: &selection,
@@ -858,10 +1001,55 @@ impl App {
             status,
             scroll_offset,
             overlay: overlay_model.as_ref(),
+            sidebar: sidebar.as_ref(),
+            tabs: tabs.as_deref(),
+            hide_cursor: self.plugins.has_focus(),
         };
 
         self.tui.render(&view)?;
         Ok(())
+    }
+}
+
+fn panel_model(panel: lb_plugin::Panel) -> OverlayModel {
+    OverlayModel {
+        title: panel.title,
+        rows: panel
+            .rows
+            .into_iter()
+            .map(|r| OverlayRow { text: r.text, selectable: !r.header })
+            .collect(),
+        selected: panel.selected,
+        input: panel.input,
+        footer: panel.footer,
+    }
+}
+
+fn to_plugin_key(key: &KeyEvent2) -> Option<Key> {
+    if key.modifiers.alt {
+        return None;
+    }
+    Some(match key.code {
+        KeyCode::Char(c) if key.modifiers.ctrl => Key::Ctrl(c.to_ascii_lowercase()),
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::BackTab => Key::BackTab,
+        _ => return None,
+    })
+}
+
+/// Whether two paths name the same file, whether or not it exists yet.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 
