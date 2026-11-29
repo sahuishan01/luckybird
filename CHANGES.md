@@ -1038,3 +1038,26 @@ User asked for the basic editing shortcuts and could not bind `jk`.
 - No `.` repeat, `;`/`,`, registers, marks, macros, or text objects besides `iw`.
 - The new operator keys are not rebindable.
 - Key handling needs a terminal, so only the text calculations have tests.
+
+---
+
+## LB-0040 — Release v0.4.0
+
+- **Date**: 2026-11-29
+- **Crate(s)**: workspace
+- **Agent**: Claude
+
+### What changed
+- Workspace version 0.3.0 -> 0.4.0.
+
+### Why
+User asked to release the formatting and editing-key work.
+
+### Budget impact
+- Binary delta: none from the version change
+- Startup delta: not measured
+- RSS delta: not measured
+- New deps: none
+
+### Follow-ups
+- Windows is the only platform with a published editor binary.
