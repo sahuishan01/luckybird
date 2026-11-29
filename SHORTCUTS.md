@@ -24,12 +24,29 @@ The current mode is shown on the left of the status line: `[NORMAL]` or
 | `h` / `j` / `k` / `l` | Move left / down / up / right |
 | `w` | Move word forward |
 | `b` | Move word backward |
+| `e` | Move to the end of the word |
+
+`w`, `b` and `e` stop at punctuation, which counts as a word of its own.
+
 | `0` | Move to start of line |
 | `$` | Move to end of line |
 | `x` | Delete character under cursor |
 | `u` | Undo |
+| `p` | Paste from the system clipboard (whole lines go below) |
+| `yy` / `dd` | Copy / cut the current line |
+| `gg` / `G` | Start / end of file |
+| `/`, `n`, `N` | Search, next, previous |
+| `Ctrl-A` | Select all |
+| `Ctrl-/` | Toggle line comment |
+| Mouse | Click, drag to select, scroll |
+| `v` / `V` | Visual / visual line selection |
+| `y` (visual) | Copy selection |
+| `d`, `x` (visual) | Cut selection |
+| `Ctrl-C` / `Ctrl-X` | Copy / cut selection or current line |
 | `Ctrl-r` | Redo |
 | `q` | Quit (warns on unsaved changes) |
+
+Visual modes: `v` selects characters, `V` whole lines; `y` copies, `d` / `x` cut, `p` replaces, `Escape` cancels.
 
 ## Insert mode
 
@@ -50,6 +67,7 @@ commands and work the same in Normal and Insert.
 | Key | Action |
 |-----|--------|
 | Arrow keys, Home, End, PageUp, PageDown | Movement (always available) |
+| `Ctrl-N` | New file: asks for a path, creates it (and missing folders) and opens it. In Insert mode `Ctrl-N` asks for suggestions instead |
 | `F5` | Reload the file from disk (if there are unsaved edits, only refreshes syntax highlighting) |
 | `Ctrl-S` | Save (a file opened by name, even a new one like `luckybird hello.py`, is created on save) |
 | `Ctrl-Z` | Undo |
@@ -182,3 +200,21 @@ Open the actions menu (`F1`) and choose **Keyboard shortcuts...**.
 - Keys your terminal or system intercepts never reach the editor, so they cannot be captured.
 - Changes are saved to `keys.toml` next to `config.toml` (`%APPDATA%\luckybird\` on Windows). An empty command there means "unbound".
 - Keys used *inside* a plugin panel (for example `Ctrl-T` in the explorer) are not configurable yet.
+
+## Language servers
+
+Open a saved source file and its server starts by itself, if installed (menu: **Install language server...**). Problems are underlined, their line numbers are coloured, and the message for the cursor line shows in the status bar.
+
+| Key | Mode | Action |
+|-----|------|--------|
+| `K` | Normal | Show type and documentation (`j` / `k` scroll, `Esc` close) |
+| `gd` or `F12` | Normal | Go to definition |
+| `E` | Normal | List problems: this file, then errors in other files (such as a dependency that fails to build); `Enter` jumps |
+| `Tab` | Insert | Accept the highlighted suggestion |
+| `Ctrl-N` | Insert | Ask for suggestions now |
+
+Suggestions pop up by the cursor as you type a word, after `.` and after `::`. Keep typing to narrow them. `Tab` accepts; `Up` / `Down` or `Ctrl-P` / `Ctrl-N` choose, and after choosing, `Enter` accepts too (otherwise `Enter` is a new line). `Esc` closes the popup.
+
+Inferred types and parameter names appear in grey italics inside the line (they are not part of the file); turn them off with **Show / hide type hints**. rust-analyzer provides them; pyright does not.
+
+All four are also in the actions menu under **Code** and can be rebound. `F5` restarts a server that stopped. The workspace is the outermost `Cargo.toml` for Rust, otherwise the nearest project file or `.git`. One server per language runs, rooted at the first file you opened for it.

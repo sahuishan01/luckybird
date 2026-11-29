@@ -762,3 +762,205 @@ User asked to customise shortcuts and reported that Ctrl-Space did nothing.
 ### Follow-ups
 - Ctrl-Space failure not reproduced; the log had no such key, so it is likely intercepted outside the editor.
 - Keys inside plugin panels are not configurable.
+
+---
+
+## LB-0029 — Working language-server support
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-lsp, lb-lspmgr, lb-tui, lb-config
+
+### What changed
+- Language servers run on a background task (`lb-app/lsp.rs`): documents are opened, changed, saved and closed as buffers change.
+- Diagnostics are underlined, mark the gutter, show in the status bar and are listed by `show_problems`. Hover, go to definition and completion work from keys and the menu.
+- `lb-lsp`: correct `file://` URIs on Windows (no `\?\` prefix, percent-encoding), replies to server requests, `didSave`, exit notification, servers die with the editor.
+- `lb-lspmgr`: workspace root chosen per file; clients are shared so requests do not block.
+
+### Why
+Servers could be installed but did nothing.
+
+### Budget impact
+- Binary delta: +292 KB (1,311,744 -> 1,604,096 bytes); the LSP message types are now actually linked
+- Startup delta: no change (servers start when a source file opens)
+- RSS delta: not measured; servers are separate processes
+- New deps: none
+
+### Follow-ups
+- Tested against rust-analyzer and pyright only; not yet driven by hand in a terminal.
+- Full text is sent on every change; one server (and root) per language.
+- No signature help, rename, references or code actions.
+
+---
+
+## LB-0030 — Surface errors in files that are not open
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app
+- **Agent**: Claude
+- **Parent**: LB-0029
+
+### What changed
+- A new error in a file that is not open is announced in the status bar.
+- The problem list (`e`) shows this file's problems and then errors from other files; `Enter` opens that file at the line.
+
+### Why
+A dependency that failed to compile stopped checking of the user's code, and the editor showed nothing.
+
+### Budget impact
+- Binary delta: negligible
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- Inline type hints (inlay hints) are not implemented.
+
+---
+
+## LB-0031 — Inline type hints
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-lsp, lb-tui
+- **Agent**: Claude
+- **Parent**: LB-0029
+
+### What changed
+- The client requests inlay hints after each change and when the server asks to refresh.
+- Hints are drawn as grey italic virtual text; the cursor column accounts for them. New command `toggle_hints` (menu: Code > Show / hide type hints).
+
+### Why
+User asked for type hints.
+
+### Budget impact
+- Binary delta: see release build
+- Startup delta: no change
+- RSS delta: not measured
+- New deps: none
+
+### Follow-ups
+- Hints are requested for the whole file; limit to the visible range if large files feel slow.
+- pyright does not provide inlay hints.
+- The shown/hidden choice is not saved.
+
+---
+
+## LB-0032 — Suggestions while typing
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-tui
+- **Agent**: Claude
+- **Parent**: LB-0029
+
+### What changed
+- Completion is requested automatically while typing words, after `.` and `::`, and shown in a non-modal popup by the cursor (`app/suggest.rs`). `Tab` accepts; Up/Down or Ctrl-P/N choose; `Enter` accepts only after choosing; Esc closes.
+- Replaces the modal completion list; `Ctrl-N` and the menu open the same popup. Errors from completion requests are ignored.
+
+### Why
+Suggestions only appeared on `Ctrl-N`.
+
+### Budget impact
+- Binary delta: see release build
+- Startup delta: no change
+- RSS delta: not measured
+- New deps: none
+
+### Follow-ups
+- One request per keystroke, not debounced; the full text is also sent each time.
+- Triggers inside strings and comments too.
+- No setting to turn automatic suggestions off.
+
+---
+
+## LB-0033 — Merge editing features developed in a second checkout
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-tui, lb-config
+- **Agent**: Claude
+
+### What changed
+- Brought in uncommitted work from a second working copy: character and line Visual modes, clipboard copy / cut / paste (`arboard`), search (`/`, `n`, `N`), mouse support, comment toggling, paste detection on Windows, and a redo fix.
+- Its Visual mode replaces the simpler one added here. `gd` / `F12` is go to definition (plain `g` now starts `gg` / `gd`).
+- Mouse positions account for the sidebar, the buffer bar and inline hints.
+
+### Why
+User asked to merge both folders and keep only one.
+
+### Budget impact
+- Binary delta: see release build
+- Startup delta: not measured
+- RSS delta: not measured
+- New deps: arboard@3 (text clipboard only)
+
+### Follow-ups
+- Mouse, clipboard and the new keys were not tried by hand after the merge.
+
+---
+
+## LB-0034 — Add end-of-word motion
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-core, lb-app, lb-config
+- **Agent**: Claude
+
+### What changed
+- `e` (Normal and Visual) moves to the end of the word. The problem list moved to `E`.
+- Test pins that `w`, `b`, `e` skip punctuation.
+
+### Why
+User reported no way to reach the end of a word.
+
+### Budget impact
+- Binary delta: negligible
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- none
+
+---
+
+## LB-0035 — Word motions stop at punctuation
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-core
+- **Agent**: Claude
+- **Parent**: LB-0034
+
+### What changed
+- `w`, `b` and `e` treat a run of punctuation as its own stop; blanks are still skipped.
+
+### Why
+User asked for motions to stop at punctuation.
+
+### Budget impact
+- Binary delta: negligible
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- none
+
+---
+
+## LB-0036 — Create and open a new file
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app
+- **Agent**: Claude
+
+### What changed
+- Menu entry File > New file... and `Ctrl-N` (`new_buffer`, outside Insert mode) ask for a path, create the empty file and missing folders, and open it. An existing file is opened untouched.
+
+### Why
+User asked for a way to create and open a new file.
+
+### Budget impact
+- Binary delta: negligible
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- Paths are relative to the folder the editor was started in.

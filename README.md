@@ -73,11 +73,23 @@ stateDiagram-v2
 | Keys | Action |
 |---|---|
 | `h` `j` `k` `l` | ⬅️⬇️⬆️➡️ Move |
-| `w` / `b` | Word forward / backward |
+| `w` / `b` / `e` | Next word / previous word / end of word |
 | `0` / `$` | Start / end of line |
 | `i` `a` `o` `O` | ✏️ Enter Insert mode (at cursor, after cursor, new line below, new line above) |
 | `x` | Delete the character under the cursor |
+| `v` / `V` | Select characters / whole lines, then `y` copy, `d` cut, `p` replace |
+| `Ctrl-C` / `Ctrl-X` | Copy / cut the selection, or the current line |
+| `p` | Paste from the system clipboard (whole lines go below the current line) |
+| `yy` / `dd` | Copy / cut the current line |
+| `gg` / `G` | Start / end of the file |
+| `/`, `n`, `N` | Search, next match, previous match |
+| `Ctrl-A` | Select all |
+| `Ctrl-/` | Comment or uncomment the line or selection |
+| Mouse | Click to move, drag to select, wheel to scroll |
 | `u` / `Ctrl-r` | ↩️ Undo / redo (`Ctrl-Z` and `Ctrl-Y` work in any mode) |
+| `K` / `gd` / `E` | 🧠 Docs / definition / problems (language server) |
+| `Ctrl-N` (Insert) | Completion |
+| `Ctrl-N` | 📄 New file (outside Insert mode) |
 | `Ctrl-S` | 💾 Save |
 | `F5` | 🔄 Reload from disk |
 | `Ctrl-E` | 📁 File explorer (explorer plugin) |

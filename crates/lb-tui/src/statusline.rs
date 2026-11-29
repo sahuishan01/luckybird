@@ -37,8 +37,9 @@ impl StatusLine {
     /// Shortcut cheat-sheet for the bottom row, depending on the mode.
     pub fn hint_text(&self) -> &'static str {
         match self.mode {
-            "INSERT" => " Esc normal mode  |  ^S save  F5 reload  ^Z undo  |  Ctrl-Q quit  F1 menu",
-            _ => " i/a/o insert  hjkl move  w/b word  0/$ line  x del  u undo  ^R redo  |  ^S save  F5 reload  q quit  Ctrl-Space/F1 menu",
+            "VISUAL" | "V-LINE" => " y copy  d cut  p replace  |  h j k l move  |  Esc normal mode",
+            "INSERT" => " Esc normal mode  |  Tab accept suggestion  ^N complete  ^S save  |  Ctrl-Q quit  F1 menu",
+            _ => " i insert  v select  p paste  / search  |  K docs  gd definition  E problems  |  ^S save  q quit  F1 menu",
         }
     }
 

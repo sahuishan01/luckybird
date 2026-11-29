@@ -10,7 +10,9 @@ use lsp_types::request::{
     Completion, GotoDefinition, HoverRequest, Initialize, Shutdown,
 };
 use lsp_types::{
-    ClientCapabilities, CompletionContext, CompletionParams, CompletionResponse,
+    ClientCapabilities, CompletionClientCapabilities, CompletionItemCapability, HoverClientCapabilities,
+    MarkupKind, TextDocumentClientCapabilities,
+    CompletionContext, CompletionParams, CompletionResponse,
     CompletionTriggerKind, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams,
     InitializeParams, InitializedParams, Position, TextDocumentContentChangeEvent,
@@ -68,7 +70,7 @@ pub struct LspClient {
     write_tx: mpsc::UnboundedSender<Vec<u8>>,
     pending: PendingMap,
     /// Receive server-originated events (diagnostics, progress…).
-    pub events: mpsc::UnboundedReceiver<ServerEvent>,
+    events: Option<mpsc::UnboundedReceiver<ServerEvent>>,
     // Keep child alive.
     _child: Child,
 }
@@ -86,6 +88,7 @@ impl LspClient {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
             .spawn()?;
 
         let mut stdin: ChildStdin = child
@@ -102,6 +105,7 @@ impl LspClient {
         let pending_r = pending.clone();
 
         let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let reply_tx = write_tx.clone();
         let (event_tx, events) = mpsc::unbounded_channel::<ServerEvent>();
 
         // ── Writer task ────────────────────────────────────────────────────
@@ -121,6 +125,7 @@ impl LspClient {
                     Ok(r) => r,
                     Err(e) => {
                         warn!("LSP read error: {e}");
+                        let _ = event_tx.send(ServerEvent::Exited);
                         break;
                     }
                 };
@@ -128,15 +133,15 @@ impl LspClient {
                     Ok(v) => v,
                     Err(e) => { warn!("LSP JSON parse error: {e}"); continue; }
                 };
-                dispatch_message(val, &pending_r, &event_tx);
+                dispatch_message(val, &pending_r, &event_tx, &reply_tx);
             }
         });
 
         let next_id = Arc::new(AtomicU64::new(1));
-        let mut client = Self { next_id, write_tx, pending, events, _child: child };
+        let client = Self { next_id, write_tx, pending, events: Some(events), _child: child };
 
         // Send initialize.
-        let root_uri = path_to_uri(root_path);
+        let root_uri = crate::uri::path_to_uri(root_path);
         client.do_initialize(root_uri).await?;
 
         Ok(client)
@@ -144,14 +149,18 @@ impl LspClient {
 
     // ── LSP lifecycle ─────────────────────────────────────────────────────
 
-    async fn do_initialize(&mut self, root_uri: Option<Uri>) -> Result<(), LspError> {
+    async fn do_initialize(&self, root_uri: Option<Uri>) -> Result<(), LspError> {
         #[allow(deprecated)]
         let params = InitializeParams {
             process_id: Some(std::process::id()),
             root_uri,
             capabilities: ClientCapabilities {
+                text_document: Some(text_capabilities()),
                 workspace: Some(WorkspaceClientCapabilities {
                     workspace_folders: Some(true),
+                    inlay_hint: Some(lsp_types::InlayHintWorkspaceClientCapabilities {
+                        refresh_support: Some(true),
+                    }),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -165,9 +174,23 @@ impl LspClient {
     }
 
     /// Send LSP shutdown + exit.
-    pub async fn shutdown(&mut self) -> Result<(), LspError> {
+    pub async fn shutdown(&self) -> Result<(), LspError> {
         let _ = self.request::<Shutdown>(()).await;
         self.send_raw(make_notification::<lsp_types::notification::Exit>(()))
+    }
+
+    /// Notifications from the server. Returns `None` after the first call.
+    pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<ServerEvent>> {
+        self.events.take()
+    }
+
+    pub fn did_save(&self, uri: Uri) -> Result<(), LspError> {
+        self.notify::<lsp_types::notification::DidSaveTextDocument>(
+            lsp_types::DidSaveTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri },
+                text: None,
+            },
+        )
     }
 
     // ── Text-document sync ────────────────────────────────────────────────
@@ -203,7 +226,7 @@ impl LspClient {
     // ── Requests ──────────────────────────────────────────────────────────
 
     pub async fn hover(
-        &mut self,
+        &self,
         uri: Uri,
         position: Position,
     ) -> Result<Option<Hover>, LspError> {
@@ -220,7 +243,7 @@ impl LspClient {
     }
 
     pub async fn completion(
-        &mut self,
+        &self,
         uri: Uri,
         position: Position,
     ) -> Result<Option<CompletionResponse>, LspError> {
@@ -242,7 +265,7 @@ impl LspClient {
     }
 
     pub async fn goto_definition(
-        &mut self,
+        &self,
         uri: Uri,
         position: Position,
     ) -> Result<Option<GotoDefinitionResponse>, LspError> {
@@ -259,11 +282,26 @@ impl LspClient {
         Ok(resp)
     }
 
+    pub async fn inlay_hints(
+        &self,
+        uri: Uri,
+        range: lsp_types::Range,
+    ) -> Result<Vec<lsp_types::InlayHint>, LspError> {
+        let params = lsp_types::InlayHintParams {
+            text_document: TextDocumentIdentifier { uri },
+            range,
+            work_done_progress_params: Default::default(),
+        };
+        let val = self.request::<lsp_types::request::InlayHintRequest>(params).await?;
+        let hints: Option<Vec<lsp_types::InlayHint>> = serde_json::from_value(val)?;
+        Ok(hints.unwrap_or_default())
+    }
+
     // ── Internal helpers ──────────────────────────────────────────────────
 
     /// Send a request and await the response.
     async fn request<R: lsp_types::request::Request>(
-        &mut self,
+        &self,
         params: R::Params,
     ) -> Result<Value, LspError>
     where
@@ -286,7 +324,7 @@ impl LspClient {
         self.send_raw(body)?;
 
         match tokio::time::timeout(
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(20),
             rx,
         )
         .await
@@ -325,6 +363,7 @@ fn dispatch_message(
     val: Value,
     pending: &PendingMap,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    reply_tx: &mpsc::UnboundedSender<Vec<u8>>,
 ) {
     // Response to a request: has "id" but no "method".
     if let Some(id_val) = val.get("id") {
@@ -344,6 +383,20 @@ fn dispatch_message(
                 return;
             }
         }
+    }
+
+    // A request from the server: it waits for an answer.
+    if let (Some(id), Some(method)) = (val.get("id"), val.get("method").and_then(Value::as_str)) {
+        let reply = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": reply_to(method, val.get("params")),
+        });
+        let _ = reply_tx.send(serde_json::to_vec(&reply).unwrap_or_default());
+        if method == "workspace/inlayHint/refresh" {
+            let _ = event_tx.send(ServerEvent::RefreshHints);
+        }
+        return;
     }
 
     // Server-originated notification: has "method".
@@ -389,16 +442,36 @@ where
     .unwrap_or_default()
 }
 
-fn path_to_uri(path: &Path) -> Option<Uri> {
-    // Construct a file:// URI string and parse it.  Works regardless of the
-    // underlying URI type used by lsp_types (url::Url or fluent_uri::Uri).
-    let abs = std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf());
-    let s = abs.to_str()?;
-    let uri_str = if cfg!(windows) {
-        format!("file:///{}", s.replace('\\', "/"))
-    } else {
-        format!("file://{s}")
-    };
-    uri_str.parse().ok()
+/// The result for a server request. The editor has no settings to offer, so a
+/// configuration request gets one `null` per item and anything else `null`.
+fn reply_to(method: &str, params: Option<&Value>) -> Value {
+    if method == "workspace/configuration" {
+        let items = params
+            .and_then(|p| p.get("items"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        return Value::Array(vec![Value::Null; items]);
+    }
+    Value::Null
+}
+
+/// What the editor can display: plain-text hover and completion without
+/// snippet placeholders.
+fn text_capabilities() -> TextDocumentClientCapabilities {
+    TextDocumentClientCapabilities {
+        hover: Some(HoverClientCapabilities {
+            content_format: Some(vec![MarkupKind::PlainText]),
+            ..Default::default()
+        }),
+        completion: Some(CompletionClientCapabilities {
+            completion_item: Some(CompletionItemCapability {
+                snippet_support: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        publish_diagnostics: Some(Default::default()),
+        inlay_hint: Some(Default::default()),
+        ..Default::default()
+    }
 }

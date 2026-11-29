@@ -11,8 +11,14 @@ use crate::shortcuts::{Change, PanelOutcome, ShortcutPanel};
 pub enum MenuAction {
     Save,
     SaveAs,
+    NewFile,
     Open,
     Reload,
+    Hover,
+    Definition,
+    Completion,
+    Problems,
+    ToggleHints,
     InstallGrammar,
     InstallServer,
     Quit,
@@ -33,8 +39,14 @@ struct MenuEntry {
 const MENU: &[MenuEntry] = &[
     MenuEntry { section: "File", label: "Save", action: MenuAction::Save },
     MenuEntry { section: "File", label: "Save as...", action: MenuAction::SaveAs },
+    MenuEntry { section: "File", label: "New file...", action: MenuAction::NewFile },
     MenuEntry { section: "File", label: "Open...", action: MenuAction::Open },
     MenuEntry { section: "File", label: "Reload file (F5)", action: MenuAction::Reload },
+    MenuEntry { section: "Code", label: "Show type and docs", action: MenuAction::Hover },
+    MenuEntry { section: "Code", label: "Go to definition", action: MenuAction::Definition },
+    MenuEntry { section: "Code", label: "Complete", action: MenuAction::Completion },
+    MenuEntry { section: "Code", label: "Problems...", action: MenuAction::Problems },
+    MenuEntry { section: "Code", label: "Show / hide type hints", action: MenuAction::ToggleHints },
     MenuEntry { section: "Language", label: "Install syntax highlighting...", action: MenuAction::InstallGrammar },
     MenuEntry { section: "Language", label: "Install language server...", action: MenuAction::InstallServer },
     MenuEntry { section: "Plugins", label: "Install plugin...", action: MenuAction::InstallPlugin },
@@ -54,6 +66,7 @@ pub enum PickKind {
 pub enum InputKind {
     SaveAs,
     Open,
+    NewFile,
 }
 
 #[derive(Debug)]
@@ -63,6 +76,25 @@ pub enum Overlay {
     Pick { kind: PickKind, items: Vec<String>, query: String, selected: usize },
     Input { kind: InputKind, text: String },
     Shortcuts(ShortcutPanel),
+    /// Read-only text, such as hover documentation.
+    Info { title: String, lines: Vec<String>, scroll: usize },
+    /// `(label, detail)` entries filtered by `query`.
+    List { kind: ListKind, items: Vec<(String, String)>, query: String, selected: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    Problems,
+}
+
+/// Indices of the entries whose label matches `query`.
+fn visible_list(items: &[(String, String)], query: &str) -> Vec<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, (label, _))| matches(query, label))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// What the app should do after a key press.
@@ -74,6 +106,8 @@ pub enum Outcome {
     Picked(PickKind, String),
     Submitted(InputKind, String),
     Shortcut(Change),
+    /// Index into the list's original items.
+    Chosen(ListKind, usize),
 }
 
 /// Case-insensitive: every whitespace-separated word of `query` appears in `text`.
@@ -106,6 +140,14 @@ impl Overlay {
         Overlay::Pick { kind, items, query: String::new(), selected: 0 }
     }
 
+    pub fn info(title: &str, lines: Vec<String>) -> Self {
+        Overlay::Info { title: title.to_owned(), lines, scroll: 0 }
+    }
+
+    pub fn list(kind: ListKind, items: Vec<(String, String)>, query: String) -> Self {
+        Overlay::List { kind, items, query, selected: 0 }
+    }
+
     pub fn input(kind: InputKind, initial: String) -> Self {
         Overlay::Input { kind, text: initial }
     }
@@ -129,6 +171,28 @@ impl Overlay {
         }
 
         match self {
+            Overlay::Info { lines, scroll, .. } => match key.code {
+                KeyCode::Escape | KeyCode::Enter | KeyCode::Char('q') => Outcome::Close,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *scroll = (*scroll + 1).min(lines.len().saturating_sub(1));
+                    Outcome::Stay
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *scroll = scroll.saturating_sub(1);
+                    Outcome::Stay
+                }
+                _ => Outcome::Stay,
+            },
+            Overlay::List { kind, items, query, selected } => {
+                let count = visible_list(items, query).len();
+                match edit_list(key, query, selected, count) {
+                    ListKey::Handled => Outcome::Stay,
+                    ListKey::Close => Outcome::Close,
+                    ListKey::Enter => visible_list(items, query)
+                        .get(*selected)
+                        .map_or(Outcome::Stay, |i| Outcome::Chosen(*kind, *i)),
+                }
+            }
             Overlay::Shortcuts(_) => Outcome::Stay,
             Overlay::Input { kind, text } => match key.code {
                 KeyCode::Escape => Outcome::Close,
@@ -217,11 +281,46 @@ impl Overlay {
                     footer: FOOTER.to_owned(),
                 }
             }
+            Overlay::Info { title, lines, scroll } => OverlayModel {
+                title: title.clone(),
+                rows: lines
+                    .iter()
+                    .skip(*scroll)
+                    .map(|l| OverlayRow { text: l.clone(), selectable: false })
+                    .collect(),
+                selected: None,
+                input: None,
+                footer: "j/k scroll  Esc close".to_owned(),
+            },
+            Overlay::List { kind, items, query, selected } => {
+                let mut rows: Vec<OverlayRow> = visible_list(items, query)
+                    .into_iter()
+                    .filter_map(|i| items.get(i))
+                    .map(|(label, detail)| OverlayRow {
+                        text: format!("{label}  {detail}").trim_end().to_owned(),
+                        selectable: true,
+                    })
+                    .collect();
+                let has_matches = !rows.is_empty();
+                if !has_matches {
+                    rows.push(OverlayRow { text: "no matches".to_owned(), selectable: false });
+                }
+                OverlayModel {
+                    title: match kind {
+                        ListKind::Problems => "Problems".to_owned(),
+                    },
+                    rows,
+                    selected: has_matches.then_some(*selected),
+                    input: Some(query.clone()),
+                    footer: FOOTER.to_owned(),
+                }
+            }
             Overlay::Shortcuts(panel) => panel.model(),
             Overlay::Input { kind, text } => OverlayModel {
                 title: match kind {
                     InputKind::SaveAs => "Save as".to_owned(),
                     InputKind::Open => "Open file".to_owned(),
+                    InputKind::NewFile => "New file".to_owned(),
                 },
                 rows: Vec::new(),
                 selected: None,
@@ -350,7 +449,7 @@ mod tests {
         o.handle_key(&ctrl('k'), "");
         o.handle_key(&key(KeyCode::Up), "");
         o.handle_key(&key(KeyCode::BackTab), "");
-        assert!(matches!(o, Overlay::Menu { selected: 9, .. }));
+        assert!(matches!(o, Overlay::Menu { selected: 15, .. }));
     }
 
     #[test]

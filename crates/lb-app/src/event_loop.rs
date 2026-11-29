@@ -1,10 +1,11 @@
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use lb_tui::{read_event, EditorEvent};
+use lb_tui::{read_burst, EditorEvent};
 
 use crate::app::App;
 use crate::installer::JobEvent;
+use crate::lsp;
 
 // ─── Event-reader thread ─────────────────────────────────────────────────────
 
@@ -18,9 +19,9 @@ pub fn spawn_event_thread() -> mpsc::UnboundedReceiver<EditorEvent> {
     std::thread::spawn(move || {
         debug!("TUI event thread started");
         loop {
-            match read_event() {
-                Ok(ev) => {
-                    if tx.send(ev).is_err() {
+            match read_burst() {
+                Ok(events) => {
+                    if events.into_iter().any(|ev| tx.send(ev).is_err()) {
                         // Receiver dropped — app is shutting down.
                         break;
                     }
@@ -51,7 +52,9 @@ pub async fn run(
     app: &mut App,
     event_rx: &mut mpsc::UnboundedReceiver<EditorEvent>,
     job_rx: &mut mpsc::UnboundedReceiver<JobEvent>,
+    lsp_rx: &mut mpsc::UnboundedReceiver<lsp::Event>,
 ) {
+    app.sync_lsp();
     if let Err(e) = app.render() {
         warn!("initial render error: {e}");
     }
@@ -66,6 +69,18 @@ pub async fn run(
                     break;
                 }
             },
+            Some(event) = lsp_rx.recv() => {
+                app.handle_lsp(event);
+                // Servers send bursts; draw once for all of them.
+                while let Ok(event) = lsp_rx.try_recv() {
+                    app.handle_lsp(event);
+                }
+                app.sync_lsp();
+                if let Err(e) = app.render() {
+                    warn!("render error: {e}");
+                }
+                continue;
+            }
             msg = job_rx.recv() => {
                 if let Some(msg) = msg {
                     app.handle_job(msg);
@@ -97,7 +112,7 @@ pub async fn run(
             }
         }
 
-        app.poll_lsp_events();
+        app.sync_lsp();
 
         if let Err(e) = app.render() {
             warn!("render error: {e}");

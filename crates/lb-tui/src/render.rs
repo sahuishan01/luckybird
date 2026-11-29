@@ -24,7 +24,6 @@ pub struct Highlight {
 }
 
 /// LSP diagnostic attached to a byte range.
-/// Produced by lb-lsp (LB-0006); ignored until then.
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub start: usize,
@@ -39,6 +38,42 @@ pub enum DiagnosticSeverity {
     Warning,
     Information,
     Hint,
+}
+
+impl DiagnosticSeverity {
+    fn colour(self) -> Color {
+        match self {
+            Self::Error => Color::Rgb(240, 80, 80),
+            Self::Warning => Color::Rgb(230, 180, 60),
+            Self::Information => Color::Rgb(90, 170, 240),
+            Self::Hint => Color::Rgb(130, 140, 160),
+        }
+    }
+
+    /// Lower is worse.
+    fn rank(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Virtual text shown before the character at `byte`, such as an inferred type.
+/// It is not part of the buffer.
+#[derive(Debug, Clone)]
+pub struct InlineHint {
+    pub byte: usize,
+    pub text: String,
+}
+
+const HINT_COLOUR: Color = Color::Rgb(110, 125, 150);
+
+/// A completion popup drawn beside the cursor.
+#[derive(Debug, Clone)]
+pub struct SuggestionBox {
+    /// `(label, detail)`.
+    pub rows: Vec<(String, String)>,
+    pub selected: usize,
+    /// Cells between the start of the typed word and the cursor.
+    pub back: u16,
 }
 
 /// One entry of the top buffer bar.
@@ -59,7 +94,11 @@ pub struct View<'a> {
     pub selection: &'a Selection,
     /// Syntax highlights (sorted, non-overlapping).
     pub highlights: &'a [Highlight],
-    /// LSP diagnostics (empty until lb-lsp is wired in).
+    /// Completion popup, if one is open.
+    pub suggestions: Option<&'a SuggestionBox>,
+    /// Text the server adds between characters, sorted by `byte`.
+    pub hints: &'a [InlineHint],
+    /// Problems reported by the language server.
     pub diagnostics: &'a [Diagnostic],
     pub status: StatusLine,
     /// Index of the first visible line (0-based).
@@ -191,7 +230,91 @@ pub fn render_frame(frame: &mut Frame, view: &View) {
     // Position the terminal cursor.
     if let Some(pos) = cursor_screen_pos(view, areas(view, area).text) {
         frame.set_cursor_position(pos);
+        if let Some(suggestions) = view.suggestions {
+            render_suggestions(suggestions, pos, areas(view, area).text, frame.buffer_mut());
+        }
     }
+}
+
+/// Draw the popup under the cursor line, or above it when there is no room.
+fn render_suggestions(
+    popup: &SuggestionBox,
+    cursor: ratatui::layout::Position,
+    area: Rect,
+    buf: &mut RatBuf,
+) {
+    let line_of = |(label, detail): &(String, String)| {
+        if detail.is_empty() { format!(" {label} ") } else { format!(" {label}  {detail} ") }
+    };
+    let widest = popup.rows.iter().map(|r| line_of(r).width()).max().unwrap_or(0);
+    let width = (widest as u16).clamp(1, 60).min(area.width);
+    let below = area.bottom().saturating_sub(cursor.y + 1);
+    let above = cursor.y.saturating_sub(area.y);
+    let wanted = popup.rows.len() as u16;
+    let (top, height) = if below >= wanted || below >= above {
+        (cursor.y + 1, wanted.min(below))
+    } else {
+        (cursor.y - wanted.min(above), wanted.min(above))
+    };
+    let left = cursor
+        .x
+        .saturating_sub(popup.back + 1)
+        .min(area.right().saturating_sub(width))
+        .max(area.x);
+    for (i, row) in popup.rows.iter().take(height as usize).enumerate() {
+        let style = if i == popup.selected {
+            Style::new().bg(Color::Rgb(70, 90, 140)).fg(Color::White)
+        } else {
+            Style::new().bg(Color::Rgb(38, 44, 58)).fg(Color::Rgb(200, 205, 215))
+        };
+        let y = top + i as u16;
+        buf.set_string(left, y, " ".repeat(width as usize), style);
+        buf.set_stringn(left, y, line_of(row), width as usize, style);
+    }
+}
+
+/// Where the text view sits on a `width` x `height` screen: its left column,
+/// top row and height. Mouse positions are relative to this.
+pub fn text_area(view: &View, width: u16, height: u16) -> (u16, u16, u16) {
+    let text = areas(view, Rect { x: 0, y: 0, width, height }).text;
+    (text.x, text.y, text.height)
+}
+
+/// The buffer byte under screen cell (`column`, `row`) of the text view.
+/// Clicks in the gutter map to the line start, clicks past the end of a line to
+/// its end, and clicks below the text to the last line.
+pub fn byte_at_screen(
+    buffer: &Buffer,
+    hints: &[InlineHint],
+    scroll_offset: usize,
+    column: u16,
+    row: u16,
+) -> usize {
+    let last_line = buffer.len_lines().saturating_sub(1);
+    let line_idx = (scroll_offset + row as usize).min(last_line);
+    let start = buffer.line_to_byte(line_idx).unwrap_or(0);
+    let line = buffer.line(line_idx).map(|s| s.to_string()).unwrap_or_default();
+    let target = column.saturating_sub(gutter_width(buffer.len_lines())) as usize;
+    let mut col = 0;
+    let mut byte = 0;
+    for ch in line.trim_end_matches(['\n', '\r']).chars() {
+        // Hints take screen cells before the character they precede.
+        col += hints
+            .iter()
+            .filter(|h| h.byte == start + byte)
+            .map(|h| h.text.width())
+            .sum::<usize>();
+        if col > target {
+            break;
+        }
+        // Matches `render_text`: every character takes at least one cell.
+        col += UnicodeWidthStr::width(ch.encode_utf8(&mut [0u8; 4])).max(1);
+        if col > target {
+            break;
+        }
+        byte += ch.len_utf8();
+    }
+    start + byte
 }
 
 // ─── Content area ────────────────────────────────────────────────────────────
@@ -231,6 +354,18 @@ fn render_gutter(view: &View, area: Rect, buf: &mut RatBuf) {
                 Style::new().fg(Color::Yellow)
             } else {
                 Style::new().fg(Color::DarkGray)
+            };
+            let start = view.buffer.line_to_byte(line_idx).unwrap_or(0);
+            let end = view.buffer.line_to_byte(line_idx + 1).unwrap_or(view.buffer.len_bytes() + 1);
+            let worst = view
+                .diagnostics
+                .iter()
+                .filter(|d| d.start >= start && d.start < end.max(start + 1))
+                .map(|d| d.severity)
+                .min_by_key(|s| s.rank());
+            let style = match worst {
+                Some(severity) => style.fg(severity.colour()).add_modifier(Modifier::BOLD),
+                None => style,
             };
             buf.set_string(area.left(), y, &num, style);
         } else {
@@ -293,6 +428,7 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
         // Write text with syntax colours and selection highlight per character.
         let line_abs_start = view.buffer.line_to_byte(line_idx).unwrap_or(0);
         let mut span_idx = view.highlights.partition_point(|h| h.end <= line_abs_start);
+        let mut hint_idx = view.hints.partition_point(|h| h.byte < line_abs_start);
         let mut visual_col: u16 = 0;
         let mut byte_pos: usize = 0;
         for ch in line_text.chars() {
@@ -304,6 +440,13 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
                 .iter()
                 .any(|(s, e)| byte_pos >= *s && byte_pos < *e);
 
+            while let Some(hint) = view.hints.get(hint_idx).filter(|h| h.byte <= line_abs_start + byte_pos) {
+                visual_col = draw_hint(hint, area, visual_col, y, line_style, buf);
+                hint_idx += 1;
+            }
+            if visual_col >= area.width {
+                break;
+            }
             let abs = line_abs_start + byte_pos;
             while view.highlights.get(span_idx).is_some_and(|h| h.end <= abs) {
                 span_idx += 1;
@@ -324,23 +467,38 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
                 None => style,
             };
 
+            let problem = view
+                .diagnostics
+                .iter()
+                .filter(|d| d.start <= abs && abs < d.end)
+                .map(|d| d.severity)
+                .min_by_key(|s| s.rank());
+            let style = match problem {
+                Some(s) => style.add_modifier(Modifier::UNDERLINED).underline_color(s.colour()),
+                None => style,
+            };
+
             buf.set_string(area.left() + visual_col, y, &ch.to_string(), style);
             visual_col += ch_w.max(1);
             byte_pos += ch.len_utf8();
         }
+        // Hints after the last character, such as a chain's type.
+        let line_abs_end = line_abs_start + line_text.len();
+        while let Some(hint) = view.hints.get(hint_idx).filter(|h| h.byte <= line_abs_end) {
+            visual_col = draw_hint(hint, area, visual_col, y, line_style, buf);
+            hint_idx += 1;
+        }
     }
 
     // Draw cursor glyph on top.
-    let cursor_col_byte =
-        cursor_byte.saturating_sub(cursor_line_start);
-    let cursor_visual_col = byte_to_visual_col(
-        view.buffer
-            .line(cursor_line)
-            .map(|s| s.to_string())
-            .unwrap_or_default()
-            .trim_end_matches(['\n', '\r']),
-        cursor_col_byte,
-    );
+    let cursor_text = view
+        .buffer
+        .line(cursor_line)
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let cursor_visual_col =
+        cursor_column(view, cursor_line_start, cursor_text.trim_end_matches(['\n', '\r']));
+    let cursor_col_byte = cursor_byte.saturating_sub(cursor_line_start);
     let cursor_screen_row = cursor_line.saturating_sub(view.scroll_offset) as u16;
     if cursor_line >= view.scroll_offset
         && cursor_screen_row < area.height
@@ -422,6 +580,31 @@ fn byte_to_visual_col(line: &str, byte_col: usize) -> u16 {
     UnicodeWidthStr::width(prefix) as u16
 }
 
+/// Draw `hint` at `col` and return the column after it.
+fn draw_hint(hint: &InlineHint, area: Rect, col: u16, y: u16, base: Style, buf: &mut RatBuf) -> u16 {
+    if col >= area.width {
+        return col;
+    }
+    let style = base.fg(HINT_COLOUR).add_modifier(Modifier::ITALIC);
+    let (end, _) = buf.set_stringn(area.left() + col, y, &hint.text, (area.width - col) as usize, style);
+    end - area.left()
+}
+
+/// Screen column, within the text area, of the cursor on its line.
+fn cursor_column(view: &View, line_start: usize, line_text: &str) -> u16 {
+    let cursor = view.selection.cursor();
+    // A hint at the cursor sits before the character under a block cursor, but
+    // after the insertion point while typing.
+    let insert = view.status.mode == "INSERT";
+    let hinted: u16 = view
+        .hints
+        .iter()
+        .filter(|h| h.byte >= line_start && (h.byte < cursor || (h.byte == cursor && !insert)))
+        .map(|h| h.text.width() as u16)
+        .fold(0, u16::saturating_add);
+    byte_to_visual_col(line_text, cursor.saturating_sub(line_start)).saturating_add(hinted)
+}
+
 /// Calculate where the terminal cursor should appear on screen.
 fn cursor_screen_pos(view: &View, area: Rect) -> Option<ratatui::layout::Position> {
     let cursor_byte = view.selection.cursor();
@@ -437,7 +620,6 @@ fn cursor_screen_pos(view: &View, area: Rect) -> Option<ratatui::layout::Positio
     }
 
     let line_start = view.buffer.line_to_byte(cursor_line).unwrap_or(0);
-    let col_byte = cursor_byte.saturating_sub(line_start);
     let line_str = view
         .buffer
         .line(cursor_line)
@@ -445,7 +627,7 @@ fn cursor_screen_pos(view: &View, area: Rect) -> Option<ratatui::layout::Positio
         .unwrap_or_default();
     let line_text = line_str.trim_end_matches(['\n', '\r']);
     let gutter_w = gutter_width(view.buffer.len_lines());
-    let visual_col = byte_to_visual_col(line_text, col_byte);
+    let visual_col = cursor_column(view, line_start, line_text);
 
     Some(ratatui::layout::Position {
         x: area.left().saturating_add(gutter_w).saturating_add(visual_col),
@@ -478,6 +660,8 @@ mod tests {
             selection: sel,
             highlights: &[],
             diagnostics: &[],
+            hints: &[],
+            suggestions: None,
             status,
             scroll_offset: 0,
             overlay: None,
@@ -581,6 +765,88 @@ mod tests {
     }
 
     #[test]
+    fn problems_are_underlined_and_mark_the_gutter() {
+        let buf = Buffer::from_str("ok\nbad word\n");
+        let sel = Selection::point(0);
+        let problems = [Diagnostic {
+            start: 7,
+            end: 11,
+            severity: DiagnosticSeverity::Error,
+            message: "nope".into(),
+        }];
+        let mut view = test_view(&buf, &sel, StatusLine::new());
+        view.diagnostics = &problems;
+
+        let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        terminal.draw(|f| render_frame(f, &view)).unwrap();
+        let out = terminal.backend().buffer().clone();
+        let underlined = |x: u16, y: u16| out[(x, y)].modifier.contains(Modifier::UNDERLINED);
+        // Text starts at x = 2; "word" is bytes 4..8 of the second line.
+        assert!(underlined(6, 1) && underlined(9, 1));
+        assert!(!underlined(5, 1) && !underlined(2, 0));
+        assert_eq!(out[(0, 1)].fg, DiagnosticSeverity::Error.colour());
+        assert_ne!(out[(0, 0)].fg, DiagnosticSeverity::Error.colour());
+    }
+
+    #[test]
+    fn hints_are_drawn_between_characters_and_shift_the_cursor() {
+        let buf = Buffer::from_str("let x = 1;\n");
+        let hints = [InlineHint { byte: 5, text: ": i32".into() }];
+        // Cursor on the "=" after the hint.
+        let sel = Selection::point(6);
+        let mut view = test_view(&buf, &sel, StatusLine::new());
+        view.hints = &hints;
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal.draw(|f| render_frame(f, &view)).unwrap();
+        let out = terminal.backend().buffer().clone();
+        let line: String = (0..40).map(|x| out[(x, 0)].symbol().to_owned()).collect();
+        assert!(line.contains("let x: i32 = 1;"), "{line}");
+        // Gutter 2 + column 6 + hint 5.
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (13, 0));
+        assert_eq!(out[(13, 0)].symbol(), "=");
+        assert_eq!(out[(13, 0)].bg, Color::White, "block cursor sits on the character");
+    }
+
+    #[test]
+    fn insert_cursor_stays_before_a_hint_at_its_position() {
+        let buf = Buffer::from_str("let x = 1;\n");
+        let hints = [InlineHint { byte: 5, text: ": i32".into() }];
+        let sel = Selection::point(5);
+        for (mode, column) in [("INSERT", 7), ("NORMAL", 12)] {
+            let mut status = StatusLine::new();
+            status.mode = mode;
+            let mut view = test_view(&buf, &sel, status);
+            view.hints = &hints;
+            let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+            terminal.draw(|f| render_frame(f, &view)).unwrap();
+            assert_eq!(terminal.get_cursor_position().unwrap().x, column, "{mode}");
+        }
+    }
+
+    #[test]
+    fn suggestions_open_below_the_cursor_or_above_at_the_bottom() {
+        let popup = SuggestionBox {
+            rows: vec![("format".into(), "macro".into()), ("for".into(), String::new())],
+            selected: 1,
+            back: 2,
+        };
+        for (text, cursor, rows) in [("fo\n", 2, [1, 2]), ("\n\n\n\n\nfo", 7, [3, 4])] {
+            let buf = Buffer::from_str(text);
+            let sel = Selection::point(cursor);
+            let mut view = test_view(&buf, &sel, StatusLine::new());
+            view.suggestions = Some(&popup);
+            let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+            terminal.draw(|f| render_frame(f, &view)).unwrap();
+            let out = terminal.backend().buffer().clone();
+            let line = |y: u16| (0..40).map(|x| out[(x, y)].symbol().to_owned()).collect::<String>();
+            assert!(line(rows[0]).contains("format  macro"), "{}", line(rows[0]));
+            assert!(line(rows[1]).contains("for"), "{}", line(rows[1]));
+        }
+    }
+
+    #[test]
     fn render_empty_buffer() {
         let buf = Buffer::new();
         let sel = Selection::point(0);
@@ -598,6 +864,26 @@ mod tests {
         assert_eq!(gutter_width(9), 2);   // 1 digit + space
         assert_eq!(gutter_width(10), 3);  // 2 digits + space
         assert_eq!(gutter_width(100), 4); // 3 digits + space
+    }
+
+    #[test]
+    fn clicks_skip_over_inline_hints() {
+        let buffer = Buffer::from_str("let x = 1;\n");
+        let hints = [InlineHint { byte: 5, text: ": i32".into() }];
+        // Gutter 2: the "=" is drawn at column 2 + 6 + 5.
+        assert_eq!(byte_at_screen(&buffer, &hints, 0, 13, 0), 6);
+        assert_eq!(byte_at_screen(&buffer, &hints, 0, 8, 0), 5);
+    }
+
+    #[test]
+    fn screen_position_maps_to_buffer_byte() {
+        let buffer = Buffer::from_str("ab\nh\u{e9}llo\n");
+        // Gutter is two cells wide for a three-line buffer.
+        assert_eq!(byte_at_screen(&buffer, &[], 0, 3, 0), 1);
+        assert_eq!(byte_at_screen(&buffer, &[], 0, 0, 1), 3);
+        assert_eq!(byte_at_screen(&buffer, &[], 0, 4, 1), 6);
+        assert_eq!(byte_at_screen(&buffer, &[], 0, 40, 0), 2);
+        assert_eq!(byte_at_screen(&buffer, &[], 1, 2, 0), 3);
     }
 
     #[test]

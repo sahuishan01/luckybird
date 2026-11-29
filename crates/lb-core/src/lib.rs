@@ -26,6 +26,6 @@ pub use selection::{
     move_line_down, move_line_up,
     move_line_end, move_line_start,
     move_doc_start, move_doc_end,
-    move_word_forward, move_word_backward,
+    move_word_forward, move_word_backward, move_word_end,
 };
 pub use undo::UndoTree;

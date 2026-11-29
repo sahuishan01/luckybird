@@ -61,6 +61,7 @@ pub struct Action {
 const BUILTIN: &[(Scope, &str, &str)] = &[
     (Scope::Global, OPEN_MENU, "Open actions menu"),
     (Scope::Global, "save", "Save"),
+    (Scope::Global, "new_buffer", "New file"),
     (Scope::Global, "reload", "Reload file"),
     (Scope::Global, "undo", "Undo"),
     (Scope::Global, "redo", "Redo"),
@@ -69,6 +70,17 @@ const BUILTIN: &[(Scope, &str, &str)] = &[
     (Scope::Global, "close_buffer", "Close buffer"),
     (Scope::Global, "quit", "Quit"),
     (Scope::Global, "force_quit", "Quit without saving"),
+    (Scope::Normal, "enter_visual_mode", "Visual selection"),
+    (Scope::Normal, "enter_visual_line_mode", "Visual line selection"),
+    (Scope::Normal, "paste", "Paste"),
+    (Scope::Normal, "search", "Search"),
+    (Scope::Normal, "search_next", "Next match"),
+    (Scope::Normal, "search_prev", "Previous match"),
+    (Scope::Normal, "move_doc_end", "End of file"),
+    (Scope::Global, "copy", "Copy"),
+    (Scope::Global, "cut", "Cut"),
+    (Scope::Global, "select_all", "Select all"),
+    (Scope::Global, "toggle_comment", "Comment / uncomment"),
     (Scope::Normal, "enter_insert_mode", "Insert at cursor"),
     (Scope::Normal, "enter_insert_after", "Insert after cursor"),
     (Scope::Normal, "open_line_below", "New line below"),
@@ -79,12 +91,18 @@ const BUILTIN: &[(Scope, &str, &str)] = &[
     (Scope::Normal, "move_right", "Move right"),
     (Scope::Normal, "move_word_forward", "Next word"),
     (Scope::Normal, "move_word_backward", "Previous word"),
+    (Scope::Normal, "move_word_end", "End of word"),
     (Scope::Normal, "move_line_start", "Start of line"),
     (Scope::Normal, "move_line_end", "End of line"),
     (Scope::Normal, "delete_forward", "Delete character"),
     (Scope::Normal, "undo", "Undo"),
     (Scope::Normal, "redo", "Redo"),
     (Scope::Normal, "quit", "Quit"),
+    (Scope::Normal, "hover", "Show type and docs"),
+    (Scope::Global, "goto_definition", "Go to definition"),
+    (Scope::Normal, "show_problems", "List problems"),
+    (Scope::Global, "toggle_hints", "Show / hide type hints"),
+    (Scope::Insert, "trigger_completion", "Complete"),
     (Scope::Insert, "enter_normal_mode", "Back to Normal mode"),
 ];
 
@@ -563,5 +581,35 @@ mod tests {
         assert_eq!(p.handle_key(&key(KeyCode::Escape), "escape"), PanelOutcome::Stay);
         assert_eq!(p.handle_key(&key(KeyCode::Escape), "escape"), PanelOutcome::Stay);
         assert_eq!(p.handle_key(&key(KeyCode::Escape), "escape"), PanelOutcome::Close);
+    }
+}
+
+#[cfg(test)]
+mod merged_defaults {
+    use lb_config::KeyMap;
+
+    use crate::commands::from_name;
+
+    #[test]
+    fn editing_keys_are_bound_to_real_commands() {
+        let map = KeyMap::builtin_defaults();
+        for (key, command) in [
+            ("normal:v", "enter_visual_mode"),
+            ("normal:V", "enter_visual_line_mode"),
+            ("normal:p", "paste"),
+            ("normal:/", "search"),
+            ("normal:K", "hover"),
+            ("visual:y", "copy"),
+            ("visual:d", "cut"),
+            ("ctrl-c", "copy"),
+            ("f12", "goto_definition"),
+        ] {
+            assert_eq!(map.0.get(key).map(String::as_str), Some(command), "{key}");
+            assert!(from_name(command).is_some(), "{command}");
+        }
+        // `g`, `y` and `d` must stay free in Normal mode to start `gg`, `gd`, `yy`, `dd`.
+        for key in ["normal:g", "normal:y", "normal:d"] {
+            assert!(!map.0.contains_key(key), "{key}");
+        }
     }
 }

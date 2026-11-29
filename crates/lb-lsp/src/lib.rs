@@ -17,6 +17,7 @@
 
 pub mod client;
 pub mod transport;
+pub mod uri;
 
 pub use client::{LspClient, LspError};
 
@@ -29,6 +30,8 @@ use lsp_types::PublishDiagnosticsParams;
 pub enum ServerEvent {
     /// `textDocument/publishDiagnostics` notification.
     Diagnostics(PublishDiagnosticsParams),
+    /// The server asks for inlay hints to be requested again.
+    RefreshHints,
     /// Server process exited unexpectedly.
     Exited,
 }

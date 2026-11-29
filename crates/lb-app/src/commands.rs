@@ -12,6 +12,7 @@ pub enum Command {
     MoveDown,
     MoveWordForward,
     MoveWordBackward,
+    MoveWordEnd,
     MoveLineStart,
     MoveLineEnd,
     MoveDocStart,
@@ -23,6 +24,14 @@ pub enum Command {
     InsertChar(char),
     InsertNewline,
     InsertTab,
+    /// Insert the system clipboard at the cursor, keeping its formatting.
+    Paste,
+    SelectAll,
+    Search,
+    SearchNext,
+    SearchPrev,
+    Copy,
+    Cut,
     DeleteBackward,
     DeleteForward,
 
@@ -33,6 +42,7 @@ pub enum Command {
     // ── File I/O ───────────────────────────────────────────────────────────
     Save,
     Reload,
+    NewFile,
 
     // ── Buffers ────────────────────────────────────────────────────────────
     NextBuffer,
@@ -48,6 +58,8 @@ pub enum Command {
     Hover,
     GotoDefinition,
     TriggerCompletion,
+    ShowProblems,
+    ToggleHints,
 
     // ── Multi-cursor ───────────────────────────────────────────────────────
     AddCursorAbove,
@@ -61,6 +73,8 @@ pub enum Command {
 
     // ── Modal editing ──────────────────────────────────────────────────────
     EnterNormalMode,
+    EnterVisualMode,
+    EnterVisualLineMode,
     EnterInsertMode,
     EnterInsertAfter,
     OpenLineBelow,
@@ -79,6 +93,7 @@ pub fn from_name(name: &str) -> Option<Command> {
         "move_down"           => Some(Command::MoveDown),
         "move_word_forward"   => Some(Command::MoveWordForward),
         "move_word_backward"  => Some(Command::MoveWordBackward),
+        "move_word_end"       => Some(Command::MoveWordEnd),
         "move_line_start"     => Some(Command::MoveLineStart),
         "move_line_end"       => Some(Command::MoveLineEnd),
         "move_doc_start"      => Some(Command::MoveDocStart),
@@ -87,12 +102,22 @@ pub fn from_name(name: &str) -> Option<Command> {
         "page_down"           => Some(Command::PageDown),
         "insert_newline"      => Some(Command::InsertNewline),
         "insert_tab"          => Some(Command::InsertTab),
+        "paste"               => Some(Command::Paste),
+        "select_all"          => Some(Command::SelectAll),
+        "search"              => Some(Command::Search),
+        "search_next"         => Some(Command::SearchNext),
+        "search_prev"         => Some(Command::SearchPrev),
+        "copy"                => Some(Command::Copy),
+        "cut"                 => Some(Command::Cut),
+        "enter_visual_mode"   => Some(Command::EnterVisualMode),
+        "enter_visual_line_mode" => Some(Command::EnterVisualLineMode),
         "delete_backward"     => Some(Command::DeleteBackward),
         "delete_forward"      => Some(Command::DeleteForward),
         "undo"                => Some(Command::Undo),
         "redo"                => Some(Command::Redo),
         "save"                => Some(Command::Save),
         "reload"              => Some(Command::Reload),
+        "new_buffer"          => Some(Command::NewFile),
         "next_buffer"         => Some(Command::NextBuffer),
         "prev_buffer"         => Some(Command::PrevBuffer),
         "close_buffer"        => Some(Command::CloseBuffer),
@@ -101,6 +126,8 @@ pub fn from_name(name: &str) -> Option<Command> {
         "hover"               => Some(Command::Hover),
         "goto_definition"     => Some(Command::GotoDefinition),
         "trigger_completion"  => Some(Command::TriggerCompletion),
+        "show_problems"       => Some(Command::ShowProblems),
+        "toggle_hints"        => Some(Command::ToggleHints),
         "add_cursor_above"    => Some(Command::AddCursorAbove),
         "add_cursor_below"    => Some(Command::AddCursorBelow),
         "select_next_match"   => Some(Command::SelectNextMatch),

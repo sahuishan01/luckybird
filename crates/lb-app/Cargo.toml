@@ -23,4 +23,4 @@ lexopt.workspace     = true
 anyhow.workspace     = true
 dirs.workspace       = true
 sha2.workspace       = true
-
+arboard.workspace    = true

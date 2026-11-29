@@ -104,6 +104,62 @@ pub fn read_event() -> std::io::Result<EditorEvent> {
     }
 }
 
+/// Longest gap between two events that still counts as the same burst.
+const BURST_GAP: std::time::Duration = std::time::Duration::from_millis(10);
+/// Fewer text keys than this in a row are treated as ordinary typing.
+const MIN_PASTE_KEYS: usize = 3;
+
+/// Block for the next event, then collect everything arriving right behind it.
+/// Terminals without bracketed paste (Windows) deliver a paste as a burst of
+/// key presses; those are returned as a single [`EditorEvent::Paste`].
+pub fn read_burst() -> std::io::Result<Vec<EditorEvent>> {
+    let mut events = vec![read_event()?];
+    while crossterm::event::poll(BURST_GAP)? {
+        if let Some(ev) = translate_event(crossterm::event::read()?) {
+            events.push(ev);
+        }
+    }
+    Ok(coalesce_paste(events))
+}
+
+/// The character a key press stands for when it is part of pasted text.
+fn pasted_char(ev: &EditorEvent) -> Option<char> {
+    let EditorEvent::Key(key) = ev else { return None };
+    let KeyModifiers { ctrl, alt, .. } = key.modifiers;
+    // Ctrl together with Alt is AltGr, which types ordinary characters.
+    let plain = ctrl == alt;
+    match key.code {
+        // A pasted line feed can arrive as Ctrl-J or Ctrl-Enter.
+        KeyCode::Char('j') if ctrl && !alt => Some('\n'),
+        KeyCode::Enter if !alt => Some('\n'),
+        KeyCode::Char(c) if plain => Some(c),
+        KeyCode::Tab if plain => Some('\t'),
+        _ => None,
+    }
+}
+
+fn coalesce_paste(events: Vec<EditorEvent>) -> Vec<EditorEvent> {
+    fn flush(run: &mut Vec<EditorEvent>, out: &mut Vec<EditorEvent>) {
+        if run.len() < MIN_PASTE_KEYS {
+            out.append(run);
+        } else {
+            out.push(EditorEvent::Paste(run.iter().filter_map(pasted_char).collect()));
+            run.clear();
+        }
+    }
+    let (mut out, mut run) = (Vec::new(), Vec::new());
+    for ev in events {
+        if pasted_char(&ev).is_some() {
+            run.push(ev);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(ev);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 // ─── Translation from crossterm ──────────────────────────────────────────────
 
 pub(crate) fn translate_event(ev: CxEvent) -> Option<EditorEvent> {
@@ -218,6 +274,33 @@ mod tests {
         let cx_key = KeyEvent::new(CxKeyCode::F(5), CxMods::empty());
         let ev = translate_key(cx_key);
         assert_eq!(ev.code, KeyCode::F(5));
+    }
+
+    fn key(code: KeyCode, ctrl: bool) -> EditorEvent {
+        let modifiers = KeyModifiers { ctrl, ..KeyModifiers::none() };
+        EditorEvent::Key(KeyEvent2 { code, modifiers })
+    }
+
+    #[test]
+    fn key_burst_becomes_one_paste() {
+        let burst = vec![
+            key(KeyCode::Char('a'), false),
+            key(KeyCode::Enter, false),
+            key(KeyCode::Tab, false),
+            key(KeyCode::Char('j'), true),
+            key(KeyCode::Char('b'), false),
+        ];
+        assert_eq!(coalesce_paste(burst), vec![EditorEvent::Paste("a\n\t\nb".into())]);
+    }
+
+    #[test]
+    fn short_runs_and_shortcuts_stay_keys() {
+        let events = vec![
+            key(KeyCode::Char('j'), false),
+            key(KeyCode::Char('k'), false),
+            key(KeyCode::Char('s'), true),
+        ];
+        assert_eq!(coalesce_paste(events.clone()), events);
     }
 
     #[test]

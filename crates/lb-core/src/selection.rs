@@ -193,6 +193,12 @@ pub fn move_word_forward(sel: &Selection, buf: &Buffer) -> Selection {
     sel.map(|r| Range::point(skip_word_forward(buf, r.head)))
 }
 
+/// Move to the last character of the current word, or of the next one when
+/// already there.
+pub fn move_word_end(sel: &Selection, buf: &Buffer) -> Selection {
+    sel.map(|r| Range::point(skip_to_word_end(buf, r.head)))
+}
+
 pub fn move_word_backward(sel: &Selection, buf: &Buffer) -> Selection {
     sel.map(|r| Range::point(skip_word_backward(buf, r.head)))
 }
@@ -230,24 +236,60 @@ fn line_end_byte(buf: &Buffer, line_idx: usize) -> usize {
     line_start + trimmed.len()
 }
 
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+/// Word motions stop wherever the class changes; blanks are only skipped over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Blank,
+    Word,
+    Punctuation,
+}
+
+fn class(ch: char) -> Class {
+    if ch.is_whitespace() {
+        Class::Blank
+    } else if ch.is_alphanumeric() || ch == '_' {
+        Class::Word
+    } else {
+        Class::Punctuation
+    }
 }
 
 fn skip_word_forward(buf: &Buffer, byte: usize) -> usize {
     let rope = buf.rope();
     let len = rope.len_chars();
-    let start_char = match rope.try_byte_to_char(byte) {
-        Ok(c) => c,
-        Err(_) => return buf.len_bytes(),
+    let Ok(mut idx) = rope.try_byte_to_char(byte) else {
+        return buf.len_bytes();
     };
-    let mut idx = start_char;
-    // Advance past any current word chars.
-    while idx < len && is_word_char(rope.char(idx)) {
+    if idx < len {
+        // Leave the current run of word or punctuation characters.
+        let current = class(rope.char(idx));
+        while current != Class::Blank && idx < len && class(rope.char(idx)) == current {
+            idx += 1;
+        }
+    }
+    while idx < len && class(rope.char(idx)) == Class::Blank {
         idx += 1;
     }
-    // Advance past any non-word chars to land on the next word.
-    while idx < len && !is_word_char(rope.char(idx)) {
+    rope.char_to_byte(idx)
+}
+
+fn skip_to_word_end(buf: &Buffer, byte: usize) -> usize {
+    let rope = buf.rope();
+    let len = rope.len_chars();
+    let Ok(start) = rope.try_byte_to_char(byte) else {
+        return buf.len_bytes();
+    };
+    // Always move at least one character.
+    let mut idx = start + 1;
+    while idx < len && class(rope.char(idx)) == Class::Blank {
+        idx += 1;
+    }
+    if idx >= len {
+        // Nothing further on: stay put.
+        return byte;
+    }
+    let current = class(rope.char(idx));
+    while idx + 1 < len && class(rope.char(idx + 1)) == current {
         idx += 1;
     }
     rope.char_to_byte(idx)
@@ -255,21 +297,17 @@ fn skip_word_forward(buf: &Buffer, byte: usize) -> usize {
 
 fn skip_word_backward(buf: &Buffer, byte: usize) -> usize {
     let rope = buf.rope();
-    let char_end = match rope.try_byte_to_char(byte) {
-        Ok(c) => c,
-        Err(_) => return 0,
-    };
-    if char_end == 0 {
+    let Ok(mut idx) = rope.try_byte_to_char(byte) else {
         return 0;
-    }
-    let mut idx = char_end;
-    // Step back past any non-word chars.
-    while idx > 0 && !is_word_char(rope.char(idx - 1)) {
+    };
+    while idx > 0 && class(rope.char(idx - 1)) == Class::Blank {
         idx -= 1;
     }
-    // Step back past word chars to find the start of the word.
-    while idx > 0 && is_word_char(rope.char(idx - 1)) {
-        idx -= 1;
+    if idx > 0 {
+        let current = class(rope.char(idx - 1));
+        while idx > 0 && class(rope.char(idx - 1)) == current {
+            idx -= 1;
+        }
     }
     rope.char_to_byte(idx)
 }
@@ -326,6 +364,25 @@ mod tests {
         assert_eq!(s2.cursor(), 6); // 'w' in "world"
         let s3 = move_word_backward(&s2, &b);
         assert_eq!(s3.cursor(), 0);
+    }
+
+    #[test]
+    fn word_motions_stop_at_punctuation() {
+        //            0123456789012345678
+        let b = buf("foo.bar(baz) + qux\n");
+        let walk = |motion: fn(&Selection, &Buffer) -> Selection, from: usize, times: usize| {
+            let mut s = Selection::point(from);
+            (0..times)
+                .map(|_| {
+                    s = motion(&s, &b);
+                    s.cursor()
+                })
+                .collect::<Vec<_>>()
+        };
+        // foo . bar ( baz ) + qux
+        assert_eq!(walk(move_word_forward, 0, 7), vec![3, 4, 7, 8, 11, 13, 15]);
+        assert_eq!(walk(move_word_backward, 15, 7), vec![13, 11, 8, 7, 4, 3, 0]);
+        assert_eq!(walk(move_word_end, 0, 9), vec![2, 3, 6, 7, 10, 11, 13, 17, 17]);
     }
 
     #[test]

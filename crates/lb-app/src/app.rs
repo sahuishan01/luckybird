@@ -5,18 +5,19 @@ use anyhow::Context;
 use lb_config::{Config, KeyMap};
 use lb_core::{
     move_char_left, move_char_right, move_doc_end, move_doc_start, move_line_down,
-    move_line_end, move_line_start, move_line_up, move_word_backward, move_word_forward,
+    move_line_end, move_line_start, move_line_up, move_word_backward, move_word_end, move_word_forward,
     Buffer, Edit, Selection, UndoTree,
 };
-use lb_lsp::ServerEvent;
-use lb_lspmgr::LspManager;
 use lb_plugin::{BufferInfo, Context as PluginContext, HostAction, Key, PluginRuntime};
 use lb_syntax::{SyntaxLayer, SyntaxManager};
 use lb_tui::{
-    render::{DiagnosticSeverity as TuiSev, Highlight as TuiHighlight, TabItem, View},
-    EditorEvent, KeyCode, KeyEvent2, OverlayModel, OverlayRow, StatusLine, Tui,
+    render::{
+        Diagnostic as TuiDiagnostic, DiagnosticSeverity as TuiSev, Highlight as TuiHighlight,
+        InlineHint, SuggestionBox, TabItem, View,
+    },
+    byte_at_screen, text_area, EditorEvent, KeyCode, KeyEvent2, MouseButton, MouseEvent, MouseEventKind,
+    OverlayModel, OverlayRow, StatusLine, Tui,
 };
-use lsp_types::DiagnosticSeverity as LspSev;
 use tracing::{debug, warn};
 
 use crate::catalog;
@@ -24,8 +25,12 @@ use crate::commands::{from_name, Command};
 use crate::installer::{Installer, JobEvent};
 use crate::overlay::{InputKind, MenuAction, Outcome, Overlay, PickKind};
 use crate::paths::expand_path;
+use crate::lsp::{self, Query};
 use crate::shortcuts::{self, Change, ShortcutPanel, OPEN_MENU, RESERVED_MENU_KEY};
 use crate::theme;
+
+mod language;
+mod suggest;
 
 // ─── Open buffer ─────────────────────────────────────────────────────────────
 
@@ -42,6 +47,8 @@ pub struct OpenBuffer {
     /// `lsp_version` the spans were computed for.
     pub highlighted_version: i32,
     pub lsp_version: i32,
+    /// Version the language server last received.
+    pub lsp_synced: Option<i32>,
     pub scroll_offset: usize,
 }
 
@@ -58,6 +65,7 @@ impl OpenBuffer {
             layer: None,
             highlighted_version: -1,
             lsp_version: 0,
+            lsp_synced: None,
             scroll_offset: 0,
         }
     }
@@ -74,6 +82,7 @@ impl OpenBuffer {
             layer: None,
             highlighted_version: -1,
             lsp_version: 1,
+            lsp_synced: None,
             scroll_offset: 0,
         }
     }
@@ -89,18 +98,6 @@ impl OpenBuffer {
     }
 }
 
-// ─── Diagnostic cache ────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct DiagEntry {
-    pub start_line: u32,
-    pub start_char: u32,
-    pub end_line: u32,
-    pub end_char: u32,
-    pub severity: TuiSev,
-    pub message: String,
-}
-
 // ─── Editor mode ─────────────────────────────────────────────────────────────
 
 /// Modal editing state. `Normal` for command keys, `Insert` for typing.
@@ -109,6 +106,10 @@ pub enum Mode {
     #[default]
     Normal,
     Insert,
+    /// Character-wise selection.
+    Visual,
+    /// Whole-line selection.
+    VisualLine,
 }
 
 impl Mode {
@@ -116,6 +117,8 @@ impl Mode {
         match self {
             Mode::Normal => "NORMAL",
             Mode::Insert => "INSERT",
+            Mode::Visual => "VISUAL",
+            Mode::VisualLine => "V-LINE",
         }
     }
 
@@ -123,6 +126,7 @@ impl Mode {
         match self {
             Mode::Normal => "normal",
             Mode::Insert => "insert",
+            Mode::Visual | Mode::VisualLine => "visual",
         }
     }
 }
@@ -135,13 +139,21 @@ pub struct App {
     pub active: usize,
     pub tui: Tui,
     pub syntax: SyntaxManager,
-    pub lsp: LspManager,
+    lsp: tokio::sync::mpsc::UnboundedSender<lsp::Request>,
+    next_tag: u64,
+    asked: Option<language::Asked>,
+    suggestions: Option<suggest::Suggestions>,
+    /// Inline hints per file with the version they describe.
+    hints: HashMap<String, (i32, Vec<(lsp_types::Position, String)>)>,
+    show_hints: bool,
+    /// Where each entry of the open problem list points.
+    problem_targets: Vec<(PathBuf, lsp_types::Position)>,
     pub plugins: PluginRuntime,
     pub quit: bool,
     /// Transient status-bar message (overrides normal status line).
     pub status_msg: Option<String>,
-    /// Diagnostics per buffer path (URI string).
-    pub diagnostics: HashMap<String, Vec<DiagEntry>>,
+    /// Diagnostics per file, keyed by `path_key`.
+    diagnostics: HashMap<String, (PathBuf, Vec<lsp_types::Diagnostic>)>,
     /// Set when the user pressed Quit on a dirty buffer; a second Quit
     /// in a row will force-quit.
     pub quit_armed: bool,
@@ -152,6 +164,17 @@ pub struct App {
     /// Only the user's changes, saved to `keys_path`.
     user_keys: BTreeMap<String, String>,
     keys_path: Option<PathBuf>,
+    /// Byte offset where the visual selection started.
+    visual_anchor: usize,
+    /// First key of a two-key normal-mode command (`gg`, `yy`, `dd`).
+    pending_key: Option<char>,
+    /// Text typed so far at the `/` search prompt, while it is open.
+    search_prompt: Option<String>,
+    last_search: String,
+    /// Left column, top row and height of the text view in the last frame.
+    text_origin: (u16, u16, u16),
+    /// Byte where the left mouse button went down, while it is held.
+    mouse_anchor: Option<usize>,
     /// Open actions overlay, if any.
     pub overlay: Option<Overlay>,
     /// Directory the editor was started in; the file explorer lists it.
@@ -170,7 +193,7 @@ impl App {
         config: Config,
         tui: Tui,
         syntax: SyntaxManager,
-        lsp: LspManager,
+        lsp: tokio::sync::mpsc::UnboundedSender<lsp::Request>,
         plugins: PluginRuntime,
         installer: Installer,
     ) -> Self {
@@ -182,12 +205,24 @@ impl App {
             tui,
             syntax,
             lsp,
+            next_tag: 0,
+            asked: None,
+            suggestions: None,
+            problem_targets: Vec::new(),
+            hints: HashMap::new(),
+            show_hints: true,
             plugins,
             quit: false,
             status_msg: None,
             diagnostics: HashMap::new(),
             quit_armed: false,
             mode: Mode::Normal,
+            visual_anchor: 0,
+            pending_key: None,
+            search_prompt: None,
+            last_search: String::new(),
+            mouse_anchor: None,
+            text_origin: (0, 0, 0),
             overlay: None,
             keys: KeyMap::default(),
             user_keys: BTreeMap::new(),
@@ -288,11 +323,30 @@ impl App {
         }
     }
 
+    fn prompt_new_file(&mut self) {
+        self.suggestions = None;
+        self.overlay = Some(Overlay::input(InputKind::NewFile, String::new()));
+    }
+
+    /// Create an empty file (and any missing folders) and open it.
+    fn create_file(&mut self, path: PathBuf) -> anyhow::Result<()> {
+        let existed = !create_empty(&path)?;
+        self.open_file(path.clone())?;
+        self.status_msg = Some(if existed {
+            format!("{} already exists - opened it", path.display())
+        } else {
+            format!("Created {}", path.display())
+        });
+        Ok(())
+    }
+
     /// Re-read the active file from disk and re-run syntax highlighting.
     ///
     /// With unsaved edits the buffer is kept and only the highlighting is
     /// refreshed, so a freshly installed grammar can be picked up safely.
     pub fn reload_active(&mut self) -> anyhow::Result<()> {
+        // Reopening on the server also restarts one that stopped.
+        self.lsp_close(self.active);
         let Some(path) = self.buffers[self.active].path.clone() else {
             self.status_msg = Some("Nothing to reload: this buffer has no file".to_string());
             return Ok(());
@@ -350,11 +404,13 @@ impl App {
             .with_context(|| format!("writing {}", path.display()))?;
         buf.dirty = false;
         self.status_msg = Some(format!("Saved {}", path.display()));
+        self.lsp_saved();
         Ok(())
     }
 
     /// Write the active buffer to `path` and make that its file name.
     fn save_as(&mut self, path: PathBuf) -> anyhow::Result<()> {
+        self.lsp_close(self.active);
         let language = self.syntax.detect(path.to_str().unwrap_or(""), None);
         let buf = &mut self.buffers[self.active];
         std::fs::write(&path, buf.buffer.to_string().as_bytes())
@@ -363,6 +419,7 @@ impl App {
         buf.language = language;
         buf.dirty = false;
         self.status_msg = Some(format!("Saved {}", path.display()));
+        self.lsp_saved();
         Ok(())
     }
 
@@ -377,6 +434,10 @@ impl App {
             Outcome::Stay => {}
             Outcome::Close => self.overlay = None,
             Outcome::Shortcut(change) => self.change_shortcut(&change),
+            Outcome::Chosen(kind, index) => {
+                self.overlay = None;
+                self.choose(kind, index)?;
+            }
             Outcome::Action(action) => {
                 self.overlay = None;
                 return self.run_menu_action(action);
@@ -406,6 +467,7 @@ impl App {
                 match kind {
                     InputKind::SaveAs => self.save_as(path)?,
                     InputKind::Open => self.open_file(path)?,
+                    InputKind::NewFile => self.create_file(path)?,
                 }
             }
         }
@@ -424,7 +486,13 @@ impl App {
                 self.overlay = Some(Overlay::input(InputKind::SaveAs, initial));
             }
             MenuAction::Open => self.overlay = Some(Overlay::input(InputKind::Open, String::new())),
+            MenuAction::NewFile => self.prompt_new_file(),
             MenuAction::Reload => self.reload_active()?,
+            MenuAction::Hover => self.ask(Query::Hover),
+            MenuAction::Definition => self.ask(Query::Definition),
+            MenuAction::Completion => self.ask(Query::Completion),
+            MenuAction::Problems => self.show_problems(),
+            MenuAction::ToggleHints => self.toggle_hints(),
             MenuAction::InstallGrammar => {
                 let langs = lb_syntax::registry::load().into_keys().collect();
                 self.overlay = Some(Overlay::pick(PickKind::Grammar, langs));
@@ -454,6 +522,7 @@ impl App {
     // ── Shortcuts ─────────────────────────────────────────────────────────
 
     fn open_menu(&mut self) {
+        self.suggestions = None;
         self.status_msg = None;
         self.overlay = Some(Overlay::menu(self.plugins.commands()));
     }
@@ -567,6 +636,10 @@ impl App {
     // ── Buffers ───────────────────────────────────────────────────────────
 
     fn switch_buffer(&mut self, index: usize) {
+        if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+            self.mode = Mode::Normal;
+        }
+        self.suggestions = None;
         if index < self.buffers.len() {
             self.active = index;
             self.ensure_cursor_visible();
@@ -594,6 +667,7 @@ impl App {
             return;
         }
         self.close_armed = None;
+        self.lsp_close(index);
         self.buffers.remove(index);
         if self.buffers.is_empty() {
             self.buffers.push(OpenBuffer::empty());
@@ -619,21 +693,234 @@ impl App {
         &mut self.buffers[idx]
     }
 
+    /// The bytes covered by the visual selection, if one is active.
+    fn visual_range(&self) -> Option<(usize, usize)> {
+        let linewise = match self.mode {
+            Mode::Visual => false,
+            Mode::VisualLine => true,
+            _ => return None,
+        };
+        let buf = &self.buffers[self.active];
+        let text = buf.buffer.to_string();
+        Some(selection_range(&text, self.visual_anchor, buf.selection.cursor(), linewise))
+    }
+
+    /// Start, switch or (when already in \`mode\`) leave visual selection.
+    fn toggle_visual(&mut self, mode: Mode) {
+        if self.mode == mode {
+            self.mode = Mode::Normal;
+            return;
+        }
+        if self.visual_range().is_none() {
+            self.visual_anchor = self.buffers[self.active].selection.cursor();
+        }
+        self.mode = mode;
+    }
+
+    /// Copy the selection, or the current line when nothing is selected, to the
+    /// system clipboard. With \`cut\` the text is removed once it has been copied.
+    fn copy_selection(&mut self, cut: bool) -> anyhow::Result<()> {
+        let buf = &self.buffers[self.active];
+        let text = buf.buffer.to_string();
+        let cursor = buf.selection.cursor();
+        let (start, end) = self
+            .visual_range()
+            .unwrap_or_else(|| selection_range(&text, cursor, cursor, true));
+        let Some(copied) = text.get(start..end).filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let copied = copied.to_string();
+        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(copied)) {
+            self.status_msg = Some(format!("Copy failed: {e}"));
+            return Ok(());
+        }
+        if cut {
+            self.replace_range(start, end, "")?;
+        } else {
+            if self.visual_range().is_some() {
+                self.buffers[self.active].selection = Selection::point(start);
+            }
+            self.status_msg = Some("Copied".to_string());
+        }
+        self.mode = match self.mode {
+            Mode::Insert => Mode::Insert,
+            _ => Mode::Normal,
+        };
+        self.ensure_cursor_visible();
+        Ok(())
+    }
+
+    /// Click to place the cursor, drag to select, wheel to scroll.
+    fn handle_mouse(&mut self, mouse: &MouseEvent) {
+        if self.overlay.is_some() || self.search_prompt.is_some() {
+            return;
+        }
+        let (left, top, content_height) = self.text_origin;
+        // Presses outside the text (a sidebar or the buffer bar) are not for it.
+        let inside = mouse.column >= left && mouse.row >= top && mouse.row - top < content_height;
+        let (column, row) = (mouse.column.saturating_sub(left), mouse.row.saturating_sub(top));
+        let hints = self.inline_hints();
+        if !matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Up(_)) {
+            self.suggestions = None;
+        }
+        let buf = &mut self.buffers[self.active];
+        let last_line = buf.buffer.len_lines().saturating_sub(1);
+        let at = byte_at_screen(&buf.buffer, &hints, buf.scroll_offset, column, row);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => buf.scroll_offset = buf.scroll_offset.saturating_sub(3),
+            MouseEventKind::ScrollDown => buf.scroll_offset = (buf.scroll_offset + 3).min(last_line),
+            MouseEventKind::Down(MouseButton::Left) if inside => {
+                buf.selection = Selection::point(at);
+                if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+                    self.mode = Mode::Normal;
+                }
+                self.mouse_anchor = Some(at);
+                self.pending_key = None;
+                self.status_msg = None;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some(anchor) = self.mouse_anchor else { return };
+                if at != anchor || self.mode == Mode::Visual {
+                    buf.selection = Selection::point(at);
+                    self.visual_anchor = anchor;
+                    self.mode = Mode::Visual;
+                    self.ensure_cursor_visible();
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.mouse_anchor = None,
+            _ => {}
+        }
+    }
+
+    /// Comment or uncomment the selected lines, or the current line.
+    fn toggle_comment(&mut self) -> anyhow::Result<()> {
+        let buf = &self.buffers[self.active];
+        let extension = buf.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str());
+        let Some(prefix) = extension.and_then(comment_prefix) else {
+            self.status_msg = Some("No line comment known for this file type".to_string());
+            return Ok(());
+        };
+        let text = buf.buffer.to_string();
+        let cursor = buf.selection.cursor();
+        let (from, to) = match self.visual_range() {
+            Some((start, end)) if end > start => {
+                let last = text[..end].char_indices().next_back().map_or(start, |(i, _)| i);
+                (start, last)
+            }
+            _ => (cursor, cursor),
+        };
+        let (start, end) = selection_range(&text, from, to, true);
+        let Some(block) = text.get(start..end).filter(|b| !b.is_empty()) else {
+            return Ok(());
+        };
+        let toggled = toggle_comment_block(block, prefix);
+        if self.mode != Mode::Insert {
+            self.mode = Mode::Normal;
+        }
+        self.replace_range(start, end, &toggled)?;
+        self.buffers[self.active].selection = Selection::point(start);
+        self.ensure_cursor_visible();
+        Ok(())
+    }
+
+    fn handle_search_key(&mut self, key: &KeyEvent2) {
+        let Some(mut query) = self.search_prompt.take() else { return };
+        match key.code {
+            KeyCode::Escape => {
+                self.status_msg = None;
+                return;
+            }
+            KeyCode::Enter => {
+                self.status_msg = None;
+                // An empty prompt repeats the previous search.
+                if !query.is_empty() {
+                    self.last_search = query;
+                }
+                self.search(true);
+                return;
+            }
+            KeyCode::Backspace => {
+                if query.pop().is_none() {
+                    self.status_msg = None;
+                    return;
+                }
+            }
+            KeyCode::Char(c) if key.modifiers.ctrl == key.modifiers.alt => query.push(c),
+            _ => {}
+        }
+        self.status_msg = Some(format!("/{query}"));
+        self.search_prompt = Some(query);
+    }
+
+    /// Move to the next (or previous) match of the last search, wrapping.
+    fn search(&mut self, forward: bool) {
+        if self.last_search.is_empty() {
+            self.status_msg = Some("No previous search".to_string());
+            return;
+        }
+        let buf = &mut self.buffers[self.active];
+        let text = buf.buffer.to_string();
+        match find_match(&text, &self.last_search, buf.selection.cursor(), forward) {
+            Some(pos) => {
+                buf.selection = Selection::point(pos);
+                self.status_msg = None;
+                self.ensure_cursor_visible();
+            }
+            None => self.status_msg = Some(format!("Not found: {}", self.last_search)),
+        }
+    }
+
+    /// Paste clipboard text. In normal mode, whole lines (text ending in a
+    /// newline) go below the current line; anything else goes at the cursor.
+    fn paste(&mut self, text: &str) -> anyhow::Result<()> {
+        if self.mode != Mode::Normal || !text.ends_with('\n') {
+            return self.insert_text(text);
+        }
+        let buf = &self.buffers[self.active];
+        let content = buf.buffer.to_string();
+        let cursor = buf.selection.cursor();
+        let (_, line_end) = selection_range(&content, cursor, cursor, true);
+        // A last line without a newline needs one before the pasted lines.
+        let unterminated = line_end == content.len() && !content.is_empty() && !content.ends_with('\n');
+        let (inserted, start) = if unterminated {
+            (format!("\n{}", text.strip_suffix('\n').unwrap_or(text)), line_end + 1)
+        } else {
+            (text.to_string(), line_end)
+        };
+        self.replace_range(line_end, line_end, &inserted)?;
+        self.buffers[self.active].selection = Selection::point(start);
+        self.ensure_cursor_visible();
+        Ok(())
+    }
+
+    /// Insert at the cursor, replacing the visual selection if there is one.
     fn insert_text(&mut self, text: &str) -> anyhow::Result<()> {
+        if let Some((start, end)) = self.visual_range() {
+            self.mode = Mode::Normal;
+            return self.replace_range(start, end, text);
+        }
+        let pos = self.buffers[self.active].selection.cursor();
+        self.replace_range(pos, pos, text)
+    }
+
+    fn replace_range(&mut self, start: usize, end: usize, text: &str) -> anyhow::Result<()> {
         let buf = self.active_buf();
-        let pos = buf.selection.cursor();
-        let edit = Edit::insert(pos, text.to_string());
+        let edit = Edit::replace(start, end, text);
         let change = buf.buffer.apply(&edit)
             .map_err(|e| anyhow::anyhow!("edit error: {e:?}"))?;
         buf.undo.record(change);
-        let new_pos = pos + text.len();
+        let new_pos = start + text.len();
         buf.selection = Selection::point(new_pos);
         buf.dirty = true;
         buf.lsp_version += 1;
+        self.ensure_cursor_visible();
         Ok(())
     }
 
     fn delete_backward(&mut self) -> anyhow::Result<()> {
+        if self.visual_range().is_some() {
+            return self.insert_text("");
+        }
         let buf = self.active_buf();
         let cursor = buf.selection.cursor();
         if cursor == 0 {
@@ -658,6 +945,9 @@ impl App {
     }
 
     fn delete_forward(&mut self) -> anyhow::Result<()> {
+        if self.visual_range().is_some() {
+            return self.insert_text("");
+        }
         let buf = self.active_buf();
         let cursor = buf.selection.cursor();
         if cursor >= buf.buffer.len_bytes() {
@@ -694,7 +984,7 @@ impl App {
     fn redo(&mut self) -> anyhow::Result<()> {
         let buf = self.active_buf();
         if let Some(change) = buf.undo.redo() {
-            let edit = Edit::insert(change.start, change.new_text.clone());
+            let edit = Edit::replace(change.start, change.old_end(), change.new_text.clone());
             let _ = buf.buffer.apply(&edit);
             buf.selection = Selection::point(change.start + change.new_text.len());
             buf.dirty = true;
@@ -745,19 +1035,48 @@ impl App {
                 self.ensure_cursor_visible();
                 Ok(false)
             }
+            // An open overlay takes pasted text as typing.
+            EditorEvent::Paste(text) if self.overlay.is_some() => {
+                for ch in text.chars() {
+                    let code = match ch {
+                        '\n' => KeyCode::Enter,
+                        c => KeyCode::Char(c),
+                    };
+                    let modifiers = lb_tui::KeyModifiers::none();
+                    if self.handle_key(KeyEvent2 { code, modifiers })? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            EditorEvent::Paste(text) if self.search_prompt.is_some() => {
+                for c in text.chars() {
+                    let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+                    let modifiers = lb_tui::KeyModifiers::none();
+                    self.handle_key(KeyEvent2 { code, modifiers })?;
+                }
+                Ok(false)
+            }
             EditorEvent::Paste(text) => {
-                self.insert_text(&text)?;
+                self.suggestions = None;
+                self.insert_text(&normalize_newlines(&text))?;
                 Ok(false)
             }
-            EditorEvent::Mouse(_) | EditorEvent::FocusGained | EditorEvent::FocusLost => {
+            EditorEvent::Mouse(mouse) => {
+                self.handle_mouse(&mouse);
                 Ok(false)
             }
+            EditorEvent::FocusGained | EditorEvent::FocusLost => Ok(false),
         }
     }
 
     fn handle_key(&mut self, key: KeyEvent2) -> anyhow::Result<bool> {
         if self.overlay.is_some() {
             return self.handle_overlay_key(&key);
+        }
+        if self.search_prompt.is_some() {
+            self.handle_search_key(&key);
+            return Ok(false);
         }
         let chord = key_to_chord_str(&key);
         let mode_chord = format!("{}:{}", self.mode.prefix(), chord);
@@ -770,8 +1089,34 @@ impl App {
             return Ok(false);
         }
 
+        if self.suggestion_key(&key)? {
+            return Ok(false);
+        }
+
         if self.plugin_key(&key, &chord)? {
             return Ok(false);
+        }
+
+        // Two-key commands. A user binding on the first key takes precedence.
+        let pending = self.pending_key.take();
+        if self.mode == Mode::Normal && !key.modifiers.ctrl && !key.modifiers.alt {
+            if let KeyCode::Char(c @ ('g' | 'y' | 'd')) = key.code {
+                // `gd`: `d` completes a pending `g` before it can start `dd`.
+                if pending == Some('g') && c == 'd' {
+                    return self.execute(Command::GotoDefinition);
+                }
+                if !self.keys.0.get(&mode_chord).is_some_and(|b| !b.is_empty()) {
+                    if pending != Some(c) {
+                        self.pending_key = Some(c);
+                        return Ok(false);
+                    }
+                    return self.execute(match c {
+                        'g' => Command::MoveDocStart,
+                        'y' => Command::Copy,
+                        _ => Command::Cut,
+                    });
+                }
+            }
         }
 
         // A mode-prefixed binding (`normal:h`) wins over a global one. An empty
@@ -831,10 +1176,17 @@ impl App {
         if !matches!(cmd, Command::Quit | Command::ForceQuit) {
             self.quit_armed = false;
         }
+        // Anything but editing the word moves away from it.
+        if !matches!(
+            cmd,
+            Command::InsertChar(_) | Command::DeleteBackward | Command::TriggerCompletion
+        ) {
+            self.suggestions = None;
+        }
         if !matches!(cmd, Command::CloseBuffer) {
             self.close_armed = None;
         }
-        match cmd {
+        match cmd.clone() {
             Command::MoveLeft => {
                 self.apply_movement(move_char_left);
             }
@@ -852,6 +1204,9 @@ impl App {
             }
             Command::MoveWordBackward => {
                 self.apply_movement(move_word_backward);
+            }
+            Command::MoveWordEnd => {
+                self.apply_movement(move_word_end);
             }
             Command::MoveLineStart => {
                 self.apply_movement(move_line_start);
@@ -890,6 +1245,9 @@ impl App {
                 let mut s = [0u8; 4];
                 let enc = ch.encode_utf8(&mut s);
                 self.insert_text(enc)?;
+                if matches!(self.mode, Mode::Insert) {
+                    self.suggest_after_typing(ch);
+                }
             }
             Command::InsertNewline => self.insert_text("\n")?,
             Command::InsertTab => {
@@ -901,12 +1259,48 @@ impl App {
                     self.insert_text("\t")?;
                 }
             }
-            Command::DeleteBackward => self.delete_backward()?,
+            Command::Paste => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                Ok(text) => self.paste(&normalize_newlines(&text))?,
+                Err(e) => self.status_msg = Some(format!("Paste failed: {e}")),
+            },
+            Command::DeleteBackward => {
+                self.delete_backward()?;
+                self.suggest_after_delete();
+            }
             Command::DeleteForward => self.delete_forward()?,
-            Command::Undo => self.undo()?,
-            Command::Redo => self.redo()?,
+            Command::EnterVisualMode => self.toggle_visual(Mode::Visual),
+            Command::EnterVisualLineMode => self.toggle_visual(Mode::VisualLine),
+            Command::SelectAll => {
+                let buf = &mut self.buffers[self.active];
+                let text = buf.buffer.to_string();
+                let last = text.char_indices().next_back().map_or(0, |(i, _)| i);
+                buf.selection = Selection::point(last);
+                self.visual_anchor = 0;
+                self.mode = Mode::Visual;
+                self.ensure_cursor_visible();
+            }
+            Command::Search => {
+                self.search_prompt = Some(String::new());
+                self.status_msg = Some("/".to_string());
+            }
+            Command::ToggleComment => self.toggle_comment()?,
+            Command::SearchNext => self.search(true),
+            Command::SearchPrev => self.search(false),
+            Command::Copy => self.copy_selection(false)?,
+            Command::Cut => self.copy_selection(true)?,
+            Command::Undo | Command::Redo => {
+                if self.visual_range().is_some() {
+                    self.mode = Mode::Normal;
+                }
+                if cmd == Command::Undo {
+                    self.undo()?;
+                } else {
+                    self.redo()?;
+                }
+            }
             Command::Save => self.save_active()?,
             Command::Reload => self.reload_active()?,
+            Command::NewFile => self.prompt_new_file(),
             Command::NextBuffer => self.cycle_buffer(1),
             Command::PrevBuffer => self.cycle_buffer(-1),
             Command::CloseBuffer => self.close_buffer(self.active),
@@ -945,10 +1339,11 @@ impl App {
                 self.apply_movement(move_line_up);
                 self.mode = Mode::Insert;
             }
-            Command::Hover => {
-                // LSP hover: fire and forget (result handled via status line)
-                let _ = self.trigger_hover();
-            }
+            Command::Hover => self.ask(Query::Hover),
+            Command::GotoDefinition => self.ask(Query::Definition),
+            Command::TriggerCompletion => self.ask(Query::Completion),
+            Command::ShowProblems => self.show_problems(),
+            Command::ToggleHints => self.toggle_hints(),
             other => {
                 // Unimplemented commands surface a status message so the user
                 // gets feedback instead of silence.
@@ -959,65 +1354,8 @@ impl App {
         Ok(false)
     }
 
-    fn trigger_hover(&mut self) -> anyhow::Result<()> {
-        // In a real implementation this would be async.
-        // For now just note the intent.
-        debug!("hover requested");
-        Ok(())
-    }
-
     pub fn has_dirty_buffers(&self) -> bool {
         self.buffers.iter().any(|b| b.dirty)
-    }
-
-    // ── LSP event polling ─────────────────────────────────────────────────
-
-    /// Non-blocking drain of LSP event queues.
-    pub fn poll_lsp_events(&mut self) {
-        // Collect all language names that have active servers.
-        let languages: Vec<String> = self
-            .buffers
-            .iter()
-            .filter_map(|b| b.language.clone())
-            .collect();
-
-        for lang in &languages {
-            if let Some(client) = self.lsp.get(lang) {
-                loop {
-                    match client.events.try_recv() {
-                        Ok(ServerEvent::Diagnostics(params)) => {
-                            let uri_str = params.uri.to_string();
-                            let entries: Vec<DiagEntry> = params
-                                .diagnostics
-                                .iter()
-                                .map(|d| DiagEntry {
-                                    start_line: d.range.start.line,
-                                    start_char: d.range.start.character,
-                                    end_line: d.range.end.line,
-                                    end_char: d.range.end.character,
-                                    severity: match d.severity {
-                                        Some(LspSev::ERROR) => TuiSev::Error,
-                                        Some(LspSev::WARNING) => TuiSev::Warning,
-                                        Some(LspSev::INFORMATION) => {
-                                            TuiSev::Information
-                                        }
-                                        _ => TuiSev::Hint,
-                                    },
-                                    message: d.message.clone(),
-                                })
-                                .collect();
-                            self.diagnostics.insert(uri_str, entries);
-                        }
-                        Ok(ServerEvent::Exited) => {
-                            warn!(lang, "LSP server exited unexpectedly");
-                            break;
-                        }
-                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
-                    }
-                }
-            }
-        }
     }
 
     // ── Rendering ─────────────────────────────────────────────────────────
@@ -1044,7 +1382,16 @@ impl App {
         let line_start = buffer.line_to_byte(cur_line).unwrap_or(0);
         let col = cursor.saturating_sub(line_start);
 
-        let status_msg = self.status_msg.clone();
+        let hints = self.inline_hints();
+        let suggestions = self.suggestion_box();
+        let marks = self.diagnostic_marks();
+        // With nothing else to say, show the problem on the cursor line.
+        let status_msg = self.status_msg.clone().or_else(|| {
+            marks
+                .iter()
+                .find(|d| buffer.byte_to_line(d.start) == Some(cur_line))
+                .and_then(|d| d.message.lines().next().map(str::to_owned))
+        });
         let status = StatusLine {
             filename: Some(display_name),
             dirty,
@@ -1056,6 +1403,14 @@ impl App {
         };
 
         let highlights = syntax_spans;
+
+        // Show the visual range, keeping the cursor as the primary range.
+        let mut selection = selection;
+        if let Some((start, end)) = self.visual_range() {
+            let cursor = selection.cursor();
+            selection = Selection::single(start, end);
+            selection.add_range(lb_core::Range::point(cursor));
+        }
 
         let infos = self.buffer_infos();
         let layout = self.plugins.layout(&PluginContext { root: &self.root, buffers: &infos, active });
@@ -1076,7 +1431,9 @@ impl App {
             buffer: &buffer,
             selection: &selection,
             highlights: &highlights,
-            diagnostics: &[],
+            diagnostics: &marks,
+            hints: &hints,
+            suggestions: suggestions.as_ref(),
             status,
             scroll_offset,
             overlay: overlay_model.as_ref(),
@@ -1085,6 +1442,8 @@ impl App {
             hide_cursor: self.plugins.has_focus(),
         };
 
+        let (width, height) = self.tui.size().unwrap_or((80, 24));
+        self.text_origin = text_area(&view, width, height);
         self.tui.render(&view)?;
         Ok(())
     }
@@ -1129,6 +1488,101 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
+    }
+}
+
+/// Convert CRLF and lone CR line endings to LF. Everything else, including
+/// tabs and leading spaces, is left as it was.
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Byte range selected between `anchor` and `cursor`, including the character
+/// under whichever comes last. Line-wise selections cover whole lines.
+fn selection_range(text: &str, anchor: usize, cursor: usize, linewise: bool) -> (usize, usize) {
+    let (low, high) = (anchor.min(cursor), anchor.max(cursor).min(text.len()));
+    let low = low.min(high);
+    let rest = text.get(high..).unwrap_or("");
+    if linewise {
+        let start = text.get(..low).and_then(|s| s.rfind('\n')).map_or(0, |i| i + 1);
+        let end = rest.find('\n').map_or(text.len(), |i| high + i + 1);
+        (start, end)
+    } else {
+        (low, high + rest.chars().next().map_or(0, char::len_utf8))
+    }
+}
+
+/// Byte offset of the nearest match of `query` after (or before) `cursor`,
+/// wrapping around the ends of the text.
+fn find_match(text: &str, query: &str, cursor: usize, forward: bool) -> Option<usize> {
+    if forward {
+        let next = cursor + text.get(cursor..)?.chars().next().map_or(0, char::len_utf8);
+        text.get(next..)
+            .and_then(|rest| rest.find(query))
+            .map(|i| next + i)
+            .or_else(|| text.find(query))
+    } else {
+        text.match_indices(query)
+            .map(|(i, _)| i)
+            .take_while(|&i| i < cursor)
+            .last()
+            .or_else(|| text.rfind(query))
+    }
+}
+
+/// The line-comment marker for files with this extension.
+fn comment_prefix(extension: &str) -> Option<&'static str> {
+    match extension.to_ascii_lowercase().as_str() {
+        "rs" | "c" | "h" | "cpp" | "cc" | "hpp" | "cs" | "go" | "java" | "js" | "jsx" | "ts"
+        | "tsx" | "kt" | "swift" | "scala" | "dart" | "zig" | "php" => Some("//"),
+        "py" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" | "rb" | "pl" | "r" | "ps1"
+        | "nix" | "ex" | "exs" => Some("#"),
+        "lua" | "sql" | "hs" | "elm" => Some("--"),
+        _ => None,
+    }
+}
+
+/// Remove `prefix` from every non-blank line if they all have it; otherwise add
+/// it to each of them at the shallowest indentation.
+fn toggle_comment_block(block: &str, prefix: &str) -> String {
+    let blank = |l: &str| l.trim().is_empty();
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let lines = || block.split_inclusive('\n').filter(|l| !blank(l));
+    let uncomment = lines().all(|l| l.trim_start().starts_with(prefix));
+    let column = lines().map(indent).min().unwrap_or(0);
+    block
+        .split_inclusive('\n')
+        .map(|line| {
+            if blank(line) {
+                line.to_string()
+            } else if uncomment {
+                let (head, rest) = line.split_at(indent(line));
+                let rest = rest.strip_prefix(prefix).unwrap_or(rest);
+                format!("{head}{}", rest.strip_prefix(' ').unwrap_or(rest))
+            } else {
+                let (head, rest) = line.split_at(column);
+                format!("{head}{prefix} {rest}")
+            }
+        })
+        .collect()
+}
+
+/// Create `path` as an empty file, with its parent folders. Returns `false`,
+/// leaving it untouched, if the file is already there.
+fn create_empty(path: &std::path::Path) -> anyhow::Result<bool> {
+    let text = path.to_string_lossy();
+    if path.file_name().is_none() || text.ends_with(std::path::is_separator) {
+        anyhow::bail!("enter a file name, not a folder");
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    // `create_new` cannot overwrite an existing file.
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_file() => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
 }
 
@@ -1204,6 +1658,57 @@ mod tests {
 
     fn mods_ctrl_shift() -> KeyModifiers {
         KeyModifiers { ctrl: true, alt: false, shift: true, super_key: false }
+    }
+
+    #[test]
+    fn paste_normalizes_newlines_and_keeps_indentation() {
+        assert_eq!(normalize_newlines("a\r\n\tb\r    c\n"), "a\n\tb\n    c\n");
+    }
+
+    #[test]
+    fn selection_includes_last_character_in_either_direction() {
+        assert_eq!(selection_range("héllo", 0, 1, false), (0, 3));
+        assert_eq!(selection_range("héllo", 1, 0, false), (0, 3));
+        assert_eq!(selection_range("ab", 2, 2, false), (2, 2));
+    }
+
+    #[test]
+    fn line_selection_covers_whole_lines() {
+        assert_eq!(selection_range("ab\ncd\nef", 4, 4, true), (3, 6));
+        assert_eq!(selection_range("ab\ncd\nef", 7, 1, true), (0, 8));
+    }
+
+    #[test]
+    fn search_moves_both_ways_and_wraps() {
+        let text = "ab cd ab";
+        assert_eq!(find_match(text, "ab", 0, true), Some(6));
+        assert_eq!(find_match(text, "ab", 6, true), Some(0));
+        assert_eq!(find_match(text, "ab", 6, false), Some(0));
+        assert_eq!(find_match(text, "ab", 0, false), Some(6));
+        assert_eq!(find_match(text, "zz", 0, true), None);
+        assert_eq!(find_match("", "a", 0, true), None);
+    }
+
+    #[test]
+    fn comment_toggle_round_trips() {
+        let code = "    if x:\n\n        y()\n";
+        let commented = toggle_comment_block(code, "#");
+        assert_eq!(commented, "    # if x:\n\n    #     y()\n");
+        assert_eq!(toggle_comment_block(&commented, "#"), code);
+    }
+
+    #[test]
+    fn creating_a_file_makes_folders_and_never_overwrites() {
+        let root = std::env::temp_dir().join(format!("lb-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("a").join("b.txt");
+        assert!(create_empty(&file).unwrap());
+        std::fs::write(&file, "keep").unwrap();
+        assert!(!create_empty(&file).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        assert!(create_empty(&root.join("a")).is_err(), "a folder is not a file");
+        assert!(create_empty(&root.join("c/")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

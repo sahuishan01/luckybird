@@ -8,12 +8,12 @@ mod commands;
 mod compile;
 mod event_loop;
 mod installer;
+mod lsp;
 
 use std::path::PathBuf;
 
 use anyhow::Context;
 use lb_config::Config;
-use lb_lspmgr::LspManager;
 use lb_plugin::PluginRuntime;
 use lb_syntax::SyntaxManager;
 use lb_tui::Tui;
@@ -112,14 +112,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Build subsystems.
     let syntax = SyntaxManager::new(config_grammar_dir(), config_query_dir());
-    let workspace_root = args
-        .files
-        .first()
-        .and_then(|p| p.parent())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let lsp = LspManager::new(lsp_cache_dir(), workspace_root);
+    let (lsp, mut lsp_rx) = lsp::start(lsp_cache_dir());
     let mut plugins = PluginRuntime::new();
     for entry in catalog::CATALOG {
         match entry.load(&plugin_dir()) {
@@ -142,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
         config_query_dir(),
         plugin_dir(),
     );
-    let mut app = app::App::new(config, tui, syntax, lsp, plugins, installer);
+    let mut app = app::App::new(config, tui, syntax, lsp.clone(), plugins, installer);
 
     // Open files from CLI.
     for file in &args.files {
@@ -153,10 +146,16 @@ async fn main() -> anyhow::Result<()> {
 
     // Start event thread and run loop.
     let mut event_rx = event_loop::spawn_event_thread();
-    event_loop::run(&mut app, &mut event_rx, &mut job_rx).await;
+    event_loop::run(&mut app, &mut event_rx, &mut job_rx, &mut lsp_rx).await;
 
     // Restore terminal before exit.
     app.tui.leave().context("leaving TUI")?;
+
+    // Let language servers exit cleanly, without holding up the shell for long.
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    if lsp.send(lsp::Request::Shutdown(done_tx)).is_ok() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), done_rx).await;
+    }
 
     Ok(())
 }

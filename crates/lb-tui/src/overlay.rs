@@ -26,7 +26,7 @@ pub struct OverlayModel {
     pub footer: String,
 }
 
-const MAX_WIDTH: u16 = 50;
+const MAX_WIDTH: u16 = 72;
 
 pub fn render(model: &OverlayModel, area: Rect, buf: &mut RatBuf) {
     let width = MAX_WIDTH.min(area.width.saturating_sub(2));
