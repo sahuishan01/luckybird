@@ -43,6 +43,10 @@ pub enum Command {
     Save,
     Reload,
     NewFile,
+    IndentLines,
+    OutdentLines,
+    FormatDocument,
+    ToggleFormatOnSave,
 
     // ── Buffers ────────────────────────────────────────────────────────────
     NextBuffer,
@@ -118,6 +122,10 @@ pub fn from_name(name: &str) -> Option<Command> {
         "save"                => Some(Command::Save),
         "reload"              => Some(Command::Reload),
         "new_buffer"          => Some(Command::NewFile),
+        "indent"              => Some(Command::IndentLines),
+        "outdent"             => Some(Command::OutdentLines),
+        "format"              => Some(Command::FormatDocument),
+        "toggle_format_on_save" => Some(Command::ToggleFormatOnSave),
         "next_buffer"         => Some(Command::NextBuffer),
         "prev_buffer"         => Some(Command::PrevBuffer),
         "close_buffer"        => Some(Command::CloseBuffer),

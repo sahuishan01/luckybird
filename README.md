@@ -90,6 +90,8 @@ stateDiagram-v2
 | `K` / `gd` / `E` | 🧠 Docs / definition / problems (language server) |
 | `Ctrl-N` (Insert) | Completion |
 | `Ctrl-N` | 📄 New file (outside Insert mode) |
+| `>` / `<` | Indent / outdent |
+| `=` or `Alt-F` | 🧹 Format file |
 | `Ctrl-S` | 💾 Save |
 | `F5` | 🔄 Reload from disk |
 | `Ctrl-E` | 📁 File explorer (explorer plugin) |

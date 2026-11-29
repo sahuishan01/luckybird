@@ -18,6 +18,8 @@ pub enum MenuAction {
     Definition,
     Completion,
     Problems,
+    Format,
+    FormatOnSave,
     ToggleHints,
     InstallGrammar,
     InstallServer,
@@ -47,6 +49,8 @@ const MENU: &[MenuEntry] = &[
     MenuEntry { section: "Code", label: "Complete", action: MenuAction::Completion },
     MenuEntry { section: "Code", label: "Problems...", action: MenuAction::Problems },
     MenuEntry { section: "Code", label: "Show / hide type hints", action: MenuAction::ToggleHints },
+    MenuEntry { section: "Code", label: "Format document", action: MenuAction::Format },
+    MenuEntry { section: "Code", label: "Format when saving: on / off", action: MenuAction::FormatOnSave },
     MenuEntry { section: "Language", label: "Install syntax highlighting...", action: MenuAction::InstallGrammar },
     MenuEntry { section: "Language", label: "Install language server...", action: MenuAction::InstallServer },
     MenuEntry { section: "Plugins", label: "Install plugin...", action: MenuAction::InstallPlugin },
@@ -449,7 +453,7 @@ mod tests {
         o.handle_key(&ctrl('k'), "");
         o.handle_key(&key(KeyCode::Up), "");
         o.handle_key(&key(KeyCode::BackTab), "");
-        assert!(matches!(o, Overlay::Menu { selected: 15, .. }));
+        assert!(matches!(o, Overlay::Menu { selected: 17, .. }));
     }
 
     #[test]

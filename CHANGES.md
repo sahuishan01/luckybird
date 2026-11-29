@@ -987,3 +987,28 @@ User asked to release the work since v0.2.0.
 
 ### Follow-ups
 - Windows is the only platform with a published editor binary.
+
+---
+
+## LB-0038 — Indentation shortcuts and formatting
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-config
+- **Agent**: Claude
+
+### What changed
+- `>` / `<` (Normal, Visual) and `Shift-Tab` (Insert) indent and outdent; new lines are indented automatically.
+- `=` / `Alt-F` format the file with an external formatter on stdin (rustfmt, ruff/black, gofmt, clang-format, prettier, taplo); `editor.format_on_save` (default off) and a menu toggle.
+
+### Why
+User asked for auto formatting and indentation shortcuts.
+
+### Budget impact
+- Binary delta: see release build
+- Startup delta: no change
+- RSS delta: no change
+- New deps: which@6 in lb-app (already in the workspace)
+
+### Follow-ups
+- Formatting blocks the editor while the formatter runs (10 s limit).
+- Only rustfmt was exercised by a test.

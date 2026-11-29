@@ -218,3 +218,22 @@ Suggestions pop up by the cursor as you type a word, after `.` and after `::`. K
 Inferred types and parameter names appear in grey italics inside the line (they are not part of the file); turn them off with **Show / hide type hints**. rust-analyzer provides them; pyright does not.
 
 All four are also in the actions menu under **Code** and can be rebound. `F5` restarts a server that stopped. The workspace is the outermost `Cargo.toml` for Rust, otherwise the nearest project file or `.git`. One server per language runs, rooted at the first file you opened for it.
+
+## Indentation and formatting
+
+| Key | Mode | Action |
+|-----|------|--------|
+| `>` / `<` | Normal | Indent / outdent the current line |
+| `>` / `<` | Visual | Indent / outdent the selected lines (they stay selected) |
+| `Shift-Tab` | Insert | Outdent the current line |
+| `=` | Normal | Format the whole file |
+| `Alt-F` | Any | Format the whole file |
+
+New lines keep the current indentation, one step deeper after `{`, `(`, `[` (or `:` in Python).
+
+Formatting uses the language's formatter, which must be on `PATH`: `rustfmt` (Rust), `ruff` or `black` (Python), `gofmt` (Go), `clang-format` (C, C++), `prettier` (JavaScript, TypeScript, JSON, HTML, CSS, YAML, Markdown), `taplo` (TOML). One `u` undoes it. To format when saving, use the menu (**Format when saving: on / off**, for this session) or set it in `config.toml`:
+
+```toml
+[editor]
+format_on_save = true
+```

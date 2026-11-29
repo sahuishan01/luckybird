@@ -29,6 +29,7 @@ use crate::lsp::{self, Query};
 use crate::shortcuts::{self, Change, ShortcutPanel, OPEN_MENU, RESERVED_MENU_KEY};
 use crate::theme;
 
+mod format;
 mod language;
 mod suggest;
 
@@ -391,6 +392,10 @@ impl App {
     }
 
     pub fn save_active(&mut self) -> anyhow::Result<()> {
+        let mut problem = None;
+        if self.config.editor.format_on_save && self.buffers[self.active].path.is_some() {
+            problem = self.format_active().err();
+        }
         let buf = &mut self.buffers[self.active];
         let path = match &buf.path {
             Some(p) => p.clone(),
@@ -405,6 +410,9 @@ impl App {
         buf.dirty = false;
         self.status_msg = Some(format!("Saved {}", path.display()));
         self.lsp_saved();
+        if let Some(why) = problem {
+            self.status_msg = Some(format!("Saved without formatting - {why}"));
+        }
         Ok(())
     }
 
@@ -493,6 +501,8 @@ impl App {
             MenuAction::Completion => self.ask(Query::Completion),
             MenuAction::Problems => self.show_problems(),
             MenuAction::ToggleHints => self.toggle_hints(),
+            MenuAction::Format => self.format_document(),
+            MenuAction::FormatOnSave => self.toggle_format_on_save(),
             MenuAction::InstallGrammar => {
                 let langs = lb_syntax::registry::load().into_keys().collect();
                 self.overlay = Some(Overlay::pick(PickKind::Grammar, langs));
@@ -1249,7 +1259,11 @@ impl App {
                     self.suggest_after_typing(ch);
                 }
             }
-            Command::InsertNewline => self.insert_text("\n")?,
+            Command::InsertNewline => self.insert_newline()?,
+            Command::IndentLines => self.shift_lines(false)?,
+            Command::OutdentLines => self.shift_lines(true)?,
+            Command::FormatDocument => self.format_document(),
+            Command::ToggleFormatOnSave => self.toggle_format_on_save(),
             Command::InsertTab => {
                 let spaces = self.config.editor.tab_size as usize;
                 if self.config.editor.expand_tabs {
@@ -1329,14 +1343,11 @@ impl App {
             }
             Command::OpenLineBelow => {
                 self.apply_movement(move_line_end);
-                self.insert_text("\n")?;
+                self.insert_newline()?;
                 self.mode = Mode::Insert;
             }
             Command::OpenLineAbove => {
-                self.apply_movement(move_line_start);
-                self.insert_text("\n")?;
-                // After inserting, cursor is on the new (empty) line above.
-                self.apply_movement(move_line_up);
+                self.open_line_above()?;
                 self.mode = Mode::Insert;
             }
             Command::Hover => self.ask(Query::Hover),

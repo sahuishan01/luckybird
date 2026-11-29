@@ -16,6 +16,7 @@ lb-lsp.workspace     = true
 lb-lspmgr.workspace  = true
 lb-plugin = { workspace = true, features = ["host"] }
 lsp-types.workspace  = true
+which.workspace      = true
 tokio.workspace      = true
 tracing.workspace    = true
 tracing-subscriber.workspace = true

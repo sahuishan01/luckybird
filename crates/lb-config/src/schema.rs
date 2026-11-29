@@ -37,6 +37,8 @@ pub struct EditorCfg {
     pub tab_size: u8,
     pub expand_tabs: bool,
     pub auto_save: bool,
+    /// Run the language's formatter before writing a file.
+    pub format_on_save: bool,
     /// Lines of context kept above/below the cursor when scrolling.
     pub scroll_off: u16,
     pub wrap: bool,
@@ -49,6 +51,7 @@ impl Default for EditorCfg {
             tab_size: 4,
             expand_tabs: true,
             auto_save: false,
+            format_on_save: false,
             scroll_off: 5,
             wrap: false,
         }
@@ -200,6 +203,16 @@ impl KeyMap {
             ("normal:K",       "hover"),
             ("f12",            "goto_definition"),
             ("normal:E",       "show_problems"),
+
+            // ── Indentation and formatting ───────────────────────────────
+            ("normal:>",       "indent"),
+            ("normal:<",       "outdent"),
+            ("visual:>",       "indent"),
+            ("visual:<",       "outdent"),
+            ("insert:backtab", "outdent"),
+            ("insert:shift-backtab", "outdent"),
+            ("normal:=",       "format"),
+            ("alt-f",          "format"),
             ("insert:ctrl-n",  "trigger_completion"),
         ];
         Self(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
