@@ -85,6 +85,7 @@ stateDiagram-v2
 | `Alt-N` / `Alt-P` | Next / previous buffer |
 | `Ctrl-W` | Close the buffer (twice if it has unsaved changes) |
 | `Ctrl-Space` or `F1` | 🔎 Actions menu |
+| `F1` > Keyboard shortcuts | ⌨️ Change any shortcut |
 | `q` or `Ctrl-Q` | 🚪 Quit (asks first if there are unsaved changes) |
 | `F10` | Force quit |
 

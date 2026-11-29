@@ -125,6 +125,11 @@ impl PluginRuntime {
         Some(plugin.run_command(command, context))
     }
 
+    /// Default `(chord, command)` bindings of all plugins.
+    pub fn key_bindings(&self) -> Vec<(String, String)> {
+        self.api.key_bindings()
+    }
+
     /// Names of the registered plugins.
     pub fn names(&self) -> Vec<&'static str> {
         self.plugins.iter().map(|p| p.name()).collect()

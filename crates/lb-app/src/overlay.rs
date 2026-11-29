@@ -2,7 +2,10 @@
 //! pickers and one-line prompts. In lists, typing filters the entries.
 
 use lb_plugin::PluginCommand;
+
 use lb_tui::{KeyCode, KeyEvent2, OverlayModel, OverlayRow};
+
+use crate::shortcuts::{Change, PanelOutcome, ShortcutPanel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -17,6 +20,7 @@ pub enum MenuAction {
     /// A command offered by a plugin.
     Plugin(&'static str),
     InstallPlugin,
+    Shortcuts,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +38,7 @@ const MENU: &[MenuEntry] = &[
     MenuEntry { section: "Language", label: "Install syntax highlighting...", action: MenuAction::InstallGrammar },
     MenuEntry { section: "Language", label: "Install language server...", action: MenuAction::InstallServer },
     MenuEntry { section: "Plugins", label: "Install plugin...", action: MenuAction::InstallPlugin },
+    MenuEntry { section: "Settings", label: "Keyboard shortcuts...", action: MenuAction::Shortcuts },
     MenuEntry { section: "Session", label: "Quit", action: MenuAction::Quit },
     MenuEntry { section: "Session", label: "Quit without saving", action: MenuAction::ForceQuit },
 ];
@@ -57,6 +62,7 @@ pub enum Overlay {
     Menu { extra: Vec<PluginCommand>, query: String, selected: usize },
     Pick { kind: PickKind, items: Vec<String>, query: String, selected: usize },
     Input { kind: InputKind, text: String },
+    Shortcuts(ShortcutPanel),
 }
 
 /// What the app should do after a key press.
@@ -67,6 +73,7 @@ pub enum Outcome {
     Action(MenuAction),
     Picked(PickKind, String),
     Submitted(InputKind, String),
+    Shortcut(Change),
 }
 
 /// Case-insensitive: every whitespace-separated word of `query` appears in `text`.
@@ -103,7 +110,16 @@ impl Overlay {
         Overlay::Input { kind, text: initial }
     }
 
-    pub fn handle_key(&mut self, key: &KeyEvent2) -> Outcome {
+    /// `chord` is the editor's name for `key`, used when capturing shortcuts.
+    pub fn handle_key(&mut self, key: &KeyEvent2, chord: &str) -> Outcome {
+        // The panel handles every key itself, so any key can be captured.
+        if let Overlay::Shortcuts(panel) = self {
+            return match panel.handle_key(key, chord) {
+                PanelOutcome::Stay => Outcome::Stay,
+                PanelOutcome::Close => Outcome::Close,
+                PanelOutcome::Change(change) => Outcome::Shortcut(change),
+            };
+        }
         let plain = !key.modifiers.ctrl && !key.modifiers.alt;
         if matches!(key.code, KeyCode::F(1)) && plain {
             return Outcome::Close;
@@ -113,6 +129,7 @@ impl Overlay {
         }
 
         match self {
+            Overlay::Shortcuts(_) => Outcome::Stay,
             Overlay::Input { kind, text } => match key.code {
                 KeyCode::Escape => Outcome::Close,
                 KeyCode::Enter if !text.trim().is_empty() => {
@@ -200,6 +217,7 @@ impl Overlay {
                     footer: FOOTER.to_owned(),
                 }
             }
+            Overlay::Shortcuts(panel) => panel.model(),
             Overlay::Input { kind, text } => OverlayModel {
                 title: match kind {
                     InputKind::SaveAs => "Save as".to_owned(),
@@ -292,7 +310,7 @@ mod tests {
 
     fn type_text(o: &mut Overlay, text: &str) {
         for c in text.chars() {
-            o.handle_key(&ch(c));
+            o.handle_key(&ch(c), "");
         }
     }
 
@@ -317,28 +335,28 @@ mod tests {
     fn enter_picks_from_the_filtered_list() {
         let mut o = Overlay::menu(&[]);
         type_text(&mut o, "open");
-        assert_eq!(o.handle_key(&key(KeyCode::Enter)), Outcome::Action(MenuAction::Open));
+        assert_eq!(o.handle_key(&key(KeyCode::Enter), ""), Outcome::Action(MenuAction::Open));
     }
 
     #[test]
     fn arrows_tab_and_ctrl_keys_move_and_wrap() {
         let mut o = Overlay::menu(&[]);
-        o.handle_key(&key(KeyCode::Down));
+        o.handle_key(&key(KeyCode::Down), "");
         assert!(matches!(o, Overlay::Menu { selected: 1, .. }));
-        o.handle_key(&ctrl('n'));
-        o.handle_key(&key(KeyCode::Tab));
+        o.handle_key(&ctrl('n'), "");
+        o.handle_key(&key(KeyCode::Tab), "");
         assert!(matches!(o, Overlay::Menu { selected: 3, .. }));
-        o.handle_key(&ctrl('p'));
-        o.handle_key(&ctrl('k'));
-        o.handle_key(&key(KeyCode::Up));
-        o.handle_key(&key(KeyCode::BackTab));
-        assert!(matches!(o, Overlay::Menu { selected: 8, .. }));
+        o.handle_key(&ctrl('p'), "");
+        o.handle_key(&ctrl('k'), "");
+        o.handle_key(&key(KeyCode::Up), "");
+        o.handle_key(&key(KeyCode::BackTab), "");
+        assert!(matches!(o, Overlay::Menu { selected: 9, .. }));
     }
 
     #[test]
     fn letters_j_and_k_are_search_text_not_navigation() {
         let mut o = Overlay::menu(&[]);
-        o.handle_key(&ch('j'));
+        o.handle_key(&ch('j'), "");
         assert!(matches!(&o, Overlay::Menu { query, selected: 0, .. } if query == "j"));
     }
 
@@ -346,31 +364,31 @@ mod tests {
     fn escape_clears_the_query_then_closes() {
         let mut o = Overlay::menu(&[]);
         type_text(&mut o, "qu");
-        assert_eq!(o.handle_key(&key(KeyCode::Escape)), Outcome::Stay);
+        assert_eq!(o.handle_key(&key(KeyCode::Escape), ""), Outcome::Stay);
         assert!(matches!(&o, Overlay::Menu { query, .. } if query.is_empty()));
-        assert_eq!(o.handle_key(&key(KeyCode::Escape)), Outcome::Close);
+        assert_eq!(o.handle_key(&key(KeyCode::Escape), ""), Outcome::Close);
     }
 
     #[test]
     fn backspace_edits_the_query() {
         let mut o = Overlay::menu(&[]);
         type_text(&mut o, "sx");
-        o.handle_key(&key(KeyCode::Backspace));
+        o.handle_key(&key(KeyCode::Backspace), "");
         assert!(matches!(&o, Overlay::Menu { query, .. } if query == "s"));
     }
 
     #[test]
     fn f1_and_ctrl_space_close() {
-        assert_eq!(Overlay::menu(&[]).handle_key(&key(KeyCode::F(1))), Outcome::Close);
-        assert_eq!(Overlay::menu(&[]).handle_key(&ctrl(' ')), Outcome::Close);
-        assert_eq!(Overlay::menu(&[]).handle_key(&key(KeyCode::Null)), Outcome::Close);
+        assert_eq!(Overlay::menu(&[]).handle_key(&key(KeyCode::F(1)), ""), Outcome::Close);
+        assert_eq!(Overlay::menu(&[]).handle_key(&ctrl(' '), ""), Outcome::Close);
+        assert_eq!(Overlay::menu(&[]).handle_key(&key(KeyCode::Null), ""), Outcome::Close);
     }
 
     #[test]
     fn space_is_typed_into_the_search() {
         let mut o = Overlay::menu(&[]);
         type_text(&mut o, "save as");
-        assert_eq!(o.handle_key(&key(KeyCode::Enter)), Outcome::Action(MenuAction::SaveAs));
+        assert_eq!(o.handle_key(&key(KeyCode::Enter), ""), Outcome::Action(MenuAction::SaveAs));
     }
 
     #[test]
@@ -380,7 +398,7 @@ mod tests {
         let model = o.model();
         assert_eq!(model.rows.len(), 1);
         assert_eq!(model.selected, None);
-        assert_eq!(o.handle_key(&key(KeyCode::Enter)), Outcome::Stay);
+        assert_eq!(o.handle_key(&key(KeyCode::Enter), ""), Outcome::Stay);
     }
 
     #[test]
@@ -398,7 +416,7 @@ mod tests {
         assert!(o.model().rows.iter().any(|r| !r.selectable && r.text == "Views"));
         type_text(&mut o, "explorer");
         assert_eq!(
-            o.handle_key(&key(KeyCode::Enter)),
+            o.handle_key(&key(KeyCode::Enter), ""),
             Outcome::Action(MenuAction::Plugin("explorer.toggle"))
         );
     }
@@ -408,7 +426,7 @@ mod tests {
         let mut o = Overlay::pick(PickKind::Grammar, vec!["rust".into(), "python".into(), "json".into()]);
         type_text(&mut o, "py");
         assert_eq!(
-            o.handle_key(&key(KeyCode::Enter)),
+            o.handle_key(&key(KeyCode::Enter), ""),
             Outcome::Picked(PickKind::Grammar, "python".into())
         );
     }
@@ -417,10 +435,10 @@ mod tests {
     fn input_collects_text_and_submits_trimmed() {
         let mut o = Overlay::input(InputKind::SaveAs, String::new());
         type_text(&mut o, " a.py");
-        o.handle_key(&key(KeyCode::Backspace));
-        o.handle_key(&ch('y'));
+        o.handle_key(&key(KeyCode::Backspace), "");
+        o.handle_key(&ch('y'), "");
         assert_eq!(
-            o.handle_key(&key(KeyCode::Enter)),
+            o.handle_key(&key(KeyCode::Enter), ""),
             Outcome::Submitted(InputKind::SaveAs, "a.py".into())
         );
     }
@@ -428,7 +446,7 @@ mod tests {
     #[test]
     fn empty_input_does_not_submit_and_escape_closes() {
         let mut o = Overlay::input(InputKind::Open, String::new());
-        assert_eq!(o.handle_key(&key(KeyCode::Enter)), Outcome::Stay);
-        assert_eq!(o.handle_key(&key(KeyCode::Escape)), Outcome::Close);
+        assert_eq!(o.handle_key(&key(KeyCode::Enter), ""), Outcome::Stay);
+        assert_eq!(o.handle_key(&key(KeyCode::Escape), ""), Outcome::Close);
     }
 }

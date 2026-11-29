@@ -1,6 +1,7 @@
 mod app;
 mod overlay;
 mod paths;
+mod shortcuts;
 mod theme;
 mod catalog;
 mod commands;

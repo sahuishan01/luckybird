@@ -735,3 +735,30 @@ User asked to release installable plugin support.
 
 ### Follow-ups
 - Windows is the only platform with a published editor binary.
+
+---
+
+## LB-0028 — Customisable keyboard shortcuts
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-config, lb-plugin
+
+### What changed
+- New "Keyboard shortcuts..." panel in the actions menu (`shortcuts.rs`): search, rebind by pressing a key, clear, reset; asks before taking a key in use.
+- Changes are stored in `keys.toml` (`lb-config/overrides.rs`), leaving `config.toml` untouched.
+- Opening the menu is now the bindable command `open_menu` (default `ctrl-space`); `F1` is fixed.
+- Defaults, plugin keys and user changes are merged into one key map; plugin commands can be rebound.
+- Every key is logged before the editor consumes it; `Space` and NUL chords are now named `space` / `ctrl-space`.
+
+### Why
+User asked to customise shortcuts and reported that Ctrl-Space did nothing.
+
+### Budget impact
+- Binary delta: +81 KB (1,230,848 -> 1,311,744 bytes approx.)
+- Startup delta: one small file read
+- RSS delta: not measured
+- New deps: none (enables the `display` feature of `toml`)
+
+### Follow-ups
+- Ctrl-Space failure not reproduced; the log had no such key, so it is likely intercepted outside the editor.
+- Keys inside plugin panels are not configurable.

@@ -163,3 +163,22 @@ Provided by the [explorer plugin](https://github.com/sahuishan01/luckybird-explo
 **Top bar and sidebar buffer list:** `h` / `l` or `j` / `k` move, `Enter` switches, `x` closes.
 
 `.git`, `target` and `node_modules` folders are not listed. Chosen styles last until you quit.
+
+## Changing shortcuts
+
+Open the actions menu (`F1`) and choose **Keyboard shortcuts...**.
+
+| Key in the panel | What it does |
+|------------------|--------------|
+| Type | Search by action, mode or key |
+| Arrows, `Ctrl-J` / `Ctrl-K` | Move |
+| `Enter` | Change: press the new key. If it is in use you are asked before it is taken |
+| `Delete` | Remove the action's key |
+| `Ctrl-R` | Restore the default key |
+| `Esc` | Back / close |
+
+- `F1` always opens the menu and cannot be reassigned.
+- Single typing keys (letters, `Space`, `Enter`, `Tab`) can only be bound for Normal-mode actions.
+- Keys your terminal or system intercepts never reach the editor, so they cannot be captured.
+- Changes are saved to `keys.toml` next to `config.toml` (`%APPDATA%\luckybird\` on Windows). An empty command there means "unbound".
+- Keys used *inside* a plugin panel (for example `Ctrl-T` in the explorer) are not configurable yet.

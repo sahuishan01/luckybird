@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use anyhow::Context;
-use lb_config::Config;
+use lb_config::{Config, KeyMap};
 use lb_core::{
     move_char_left, move_char_right, move_doc_end, move_doc_start, move_line_down,
     move_line_end, move_line_start, move_line_up, move_word_backward, move_word_forward,
@@ -24,6 +24,7 @@ use crate::commands::{from_name, Command};
 use crate::installer::{Installer, JobEvent};
 use crate::overlay::{InputKind, MenuAction, Outcome, Overlay, PickKind};
 use crate::paths::expand_path;
+use crate::shortcuts::{self, Change, ShortcutPanel, OPEN_MENU, RESERVED_MENU_KEY};
 use crate::theme;
 
 // ─── Open buffer ─────────────────────────────────────────────────────────────
@@ -146,6 +147,11 @@ pub struct App {
     pub quit_armed: bool,
     /// Current modal editing state.
     pub mode: Mode,
+    /// Bindings in force: defaults, plugin keys and the user's changes.
+    keys: KeyMap,
+    /// Only the user's changes, saved to `keys_path`.
+    user_keys: BTreeMap<String, String>,
+    keys_path: Option<PathBuf>,
     /// Open actions overlay, if any.
     pub overlay: Option<Overlay>,
     /// Directory the editor was started in; the file explorer lists it.
@@ -169,7 +175,7 @@ impl App {
         installer: Installer,
     ) -> Self {
         let buffers = vec![OpenBuffer::empty()];
-        Self {
+        let mut app = Self {
             config,
             buffers,
             active: 0,
@@ -183,11 +189,26 @@ impl App {
             quit_armed: false,
             mode: Mode::Normal,
             overlay: None,
+            keys: KeyMap::default(),
+            user_keys: BTreeMap::new(),
+            keys_path: lb_config::default_keys_path(),
             root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             tabs_shown: false,
             close_armed: None,
             installer,
+        };
+        if let Some(path) = &app.keys_path {
+            match lb_config::load_keys(path) {
+                Ok(keys) => app.user_keys = keys,
+                Err(e) => {
+                    // Keep the broken file; saving would overwrite it.
+                    app.status_msg = Some(format!("keys.toml ignored: {e}"));
+                    app.keys_path = None;
+                }
+            }
         }
+        app.rebuild_keys();
+        app
     }
 
     // ── File I/O ──────────────────────────────────────────────────────────
@@ -349,12 +370,13 @@ impl App {
 
     fn handle_overlay_key(&mut self, key: &KeyEvent2) -> anyhow::Result<bool> {
         let outcome = match self.overlay.as_mut() {
-            Some(overlay) => overlay.handle_key(key),
+            Some(overlay) => overlay.handle_key(key, &key_to_chord_str(key)),
             None => return Ok(false),
         };
         match outcome {
             Outcome::Stay => {}
             Outcome::Close => self.overlay = None,
+            Outcome::Shortcut(change) => self.change_shortcut(&change),
             Outcome::Action(action) => {
                 self.overlay = None;
                 return self.run_menu_action(action);
@@ -413,6 +435,11 @@ impl App {
             }
             MenuAction::Quit => return self.execute(Command::Quit),
             MenuAction::ForceQuit => return self.execute(Command::ForceQuit),
+            MenuAction::Shortcuts => {
+                let actions = shortcuts::actions(self.plugins.commands());
+                let panel = ShortcutPanel::new(actions, self.keys.clone());
+                self.overlay = Some(Overlay::Shortcuts(panel));
+            }
             MenuAction::InstallPlugin => {
                 let names = catalog::CATALOG.iter().map(|e| e.name.to_owned()).collect();
                 self.overlay = Some(Overlay::pick(PickKind::Plugin, names));
@@ -422,6 +449,38 @@ impl App {
             }
         }
         Ok(false)
+    }
+
+    // ── Shortcuts ─────────────────────────────────────────────────────────
+
+    fn open_menu(&mut self) {
+        self.status_msg = None;
+        self.overlay = Some(Overlay::menu(self.plugins.commands()));
+    }
+
+    /// Defaults, `config.toml` and plugin keys, without the user's changes.
+    fn default_keys(&self) -> KeyMap {
+        shortcuts::effective(&self.config.keys, &self.plugins.key_bindings(), &BTreeMap::new())
+    }
+
+    /// Recompute the bindings in force after a plugin or shortcut change.
+    pub fn rebuild_keys(&mut self) {
+        self.keys = shortcuts::effective(&self.default_keys(), &[], &self.user_keys);
+    }
+
+    fn change_shortcut(&mut self, change: &Change) {
+        let defaults = self.default_keys();
+        shortcuts::apply(change, &defaults, &mut self.user_keys);
+        self.rebuild_keys();
+        if let Some(Overlay::Shortcuts(panel)) = self.overlay.as_mut() {
+            panel.refresh(self.keys.clone());
+        }
+        if let Some(path) = &self.keys_path {
+            if let Err(e) = lb_config::save_keys(path, &self.user_keys) {
+                warn!(error = %e, "saving shortcuts failed");
+                self.status_msg = Some(format!("Shortcut changed but not saved: {e}"));
+            }
+        }
     }
 
     // ── Plugins ───────────────────────────────────────────────────────────
@@ -448,8 +507,12 @@ impl App {
 
     /// Give `key` to the focused plugin, unless it is an editor-wide shortcut.
     fn plugin_key(&mut self, key: &KeyEvent2, chord: &str) -> anyhow::Result<bool> {
-        const EDITOR_WIDE: [&str; 5] = ["ctrl-q", "ctrl-s", "f10", "alt-n", "alt-p"];
-        if !self.plugins.has_focus() || EDITOR_WIDE.contains(&chord) {
+        // These editor shortcuts, and plugin commands, work while a panel has focus.
+        let editor_wide = self.keys.0.get(chord).is_some_and(|c| {
+            matches!(c.as_str(), "quit" | "force_quit" | "save" | "next_buffer" | "prev_buffer")
+                || self.plugins.commands().iter().any(|p| p.name == c)
+        });
+        if !self.plugins.has_focus() || editor_wide {
             return Ok(false);
         }
         if let Some(key) = to_plugin_key(key) {
@@ -493,6 +556,7 @@ impl App {
         match loaded {
             Some(Ok(Some(plugin))) => {
                 self.plugins.register(Box::new(plugin));
+                self.rebuild_keys();
                 format!("Plugin {name} installed - see Views in the menu")
             }
             Some(Err(e)) => format!("Plugin {name} could not be loaded: {e}"),
@@ -695,56 +759,36 @@ impl App {
         if self.overlay.is_some() {
             return self.handle_overlay_key(&key);
         }
-        let plain_f1 = matches!(key.code, KeyCode::F(1)) && !key.modifiers.ctrl && !key.modifiers.alt;
-        if plain_f1 || crate::overlay::is_ctrl_space(&key) {
-            self.status_msg = None;
-            self.overlay = Some(Overlay::menu(self.plugins.commands()));
-            return Ok(false);
-        }
         let chord = key_to_chord_str(&key);
         let mode_chord = format!("{}:{}", self.mode.prefix(), chord);
         tracing::info!(?key, mode = ?self.mode, chord = %chord, "key event");
+        // F1 is fixed so that no shortcut change can make the menu unreachable.
+        let menu_key = chord == RESERVED_MENU_KEY
+            || self.keys.0.get(&chord).is_some_and(|c| c == OPEN_MENU);
+        if menu_key {
+            self.open_menu();
+            return Ok(false);
+        }
 
         if self.plugin_key(&key, &chord)? {
             return Ok(false);
         }
 
-        // 1. Mode-prefixed binding wins (e.g. `normal:h`, `insert:escape`).
-        if !chord.is_empty() {
-            if let Some(cmd_name) = self.config.keys.0.get(&mode_chord).cloned() {
-                tracing::info!(chord = %mode_chord, cmd = %cmd_name, "mode chord matched");
-                if let Some(cmd) = from_name(&cmd_name) {
-                    return self.execute(cmd);
-                } else {
-                    self.status_msg = Some(format!(
-                        "Bound to '{cmd_name}' but that command is not implemented"
-                    ));
-                    return Ok(false);
-                }
-            }
-
-            // 2. Global binding.
-            if let Some(cmd_name) = self.config.keys.0.get(&chord).cloned() {
-                tracing::info!(chord = %chord, cmd = %cmd_name, "global chord matched");
-                if let Some(cmd) = from_name(&cmd_name) {
-                    return self.execute(cmd);
-                } else {
-                    self.status_msg = Some(format!(
-                        "Bound to '{cmd_name}' but that command is not implemented"
-                    ));
-                    return Ok(false);
-                }
-            }
-        }
-
-        // 3. Plugin-registered keymaps (always global for now).
-        if let Some(command) = self.plugins.command_for(&chord).map(str::to_owned) {
+        // A mode-prefixed binding (`normal:h`) wins over a global one. An empty
+        // command marks a key the user unbound.
+        let bound = [&mode_chord, &chord]
+            .into_iter()
+            .find_map(|k| self.keys.0.get(k).filter(|c| !c.is_empty()))
+            .cloned();
+        if let Some(command) = bound {
             if self.run_plugin_command(&command)? {
                 return Ok(false);
             }
             if let Some(cmd) = from_name(&command) {
                 return self.execute(cmd);
             }
+            self.status_msg = Some(format!("Bound to '{command}' but that command is not available"));
+            return Ok(false);
         }
 
         // 4. Default handling. In Normal mode unbound printable keys do
@@ -1106,6 +1150,7 @@ pub fn key_to_chord_str(key: &KeyEvent2) -> String {
 
     let key_part;
     let key_str: &str = match &key.code {
+        KeyCode::Char(' ') => "space",
         KeyCode::Char(c) => {
             // For Ctrl/Alt+letter, normalise to lowercase so `Ctrl-Q` matches
             // `ctrl-q` regardless of whether Windows tagged it as `Q`+shift.
@@ -1136,7 +1181,8 @@ pub fn key_to_chord_str(key: &KeyEvent2) -> String {
             key_part = format!("f{n}");
             &key_part
         }
-        KeyCode::Null => return String::new(),
+        // Some terminals send Ctrl-Space as NUL.
+        KeyCode::Null => return "ctrl-space".to_owned(),
     };
 
     parts.push(key_str);
@@ -1215,4 +1261,24 @@ pub(crate) fn color_spans(layer: &mut SyntaxLayer, text: &str) -> Vec<TuiHighlig
             Some(TuiHighlight { start: s.start, end: s.end, rgb })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod chord_tests {
+    use super::*;
+    use lb_tui::KeyModifiers;
+
+    fn chord(code: KeyCode, ctrl: bool) -> String {
+        let mut modifiers = KeyModifiers::none();
+        modifiers.ctrl = ctrl;
+        key_to_chord_str(&KeyEvent2 { code, modifiers })
+    }
+
+    #[test]
+    fn both_forms_of_ctrl_space_have_one_name() {
+        assert_eq!(chord(KeyCode::Char(' '), true), "ctrl-space");
+        assert_eq!(chord(KeyCode::Null, false), "ctrl-space");
+        assert_eq!(chord(KeyCode::Char(' '), false), "space");
+        assert_eq!(chord(KeyCode::Char('G'), true), "ctrl-g");
+    }
 }
