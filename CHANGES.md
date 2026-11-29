@@ -1012,3 +1012,29 @@ User asked for auto formatting and indentation shortcuts.
 ### Follow-ups
 - Formatting blocks the editor while the formatter runs (10 s limit).
 - Only rustfmt was exercised by a test.
+
+---
+
+## LB-0039 — Vim-style editing basics and two-key Insert bindings
+
+- **Date**: 2026-11-29
+- **Crate(s)**: lb-app, lb-config
+- **Agent**: Claude
+
+### What changed
+- `app/normal.rs`: counts, operators `d` `c` `y` with motions and `iw`, `f t F T r`, `^ { } %`, `I A D C s S Y X J P ~ *`, `Ctrl-d` / `Ctrl-u`.
+- Two-key Insert mode bindings (such as `jk`) work and can be captured in the shortcuts panel.
+
+### Why
+User asked for the basic editing shortcuts and could not bind `jk`.
+
+### Budget impact
+- Binary delta: see release build
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- No `.` repeat, `;`/`,`, registers, marks, macros, or text objects besides `iw`.
+- The new operator keys are not rebindable.
+- Key handling needs a terminal, so only the text calculations have tests.

@@ -203,6 +203,10 @@ impl KeyMap {
             ("normal:K",       "hover"),
             ("f12",            "goto_definition"),
             ("normal:E",       "show_problems"),
+            ("normal:ctrl-d",  "half_page_down"),
+            ("normal:ctrl-u",  "half_page_up"),
+            ("visual:ctrl-d",  "half_page_down"),
+            ("visual:ctrl-u",  "half_page_up"),
 
             // ── Indentation and formatting ───────────────────────────────
             ("normal:>",       "indent"),

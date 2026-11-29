@@ -31,6 +31,7 @@ use crate::theme;
 
 mod format;
 mod language;
+mod normal;
 mod suggest;
 
 // ─── Open buffer ─────────────────────────────────────────────────────────────
@@ -167,8 +168,10 @@ pub struct App {
     keys_path: Option<PathBuf>,
     /// Byte offset where the visual selection started.
     visual_anchor: usize,
-    /// First key of a two-key normal-mode command (`gg`, `yy`, `dd`).
-    pending_key: Option<char>,
+    /// Keys of an unfinished Normal mode command.
+    pending: normal::Pending,
+    /// Last key typed in Insert mode, for two-key bindings.
+    last_typed: Option<(char, std::time::Instant)>,
     /// Text typed so far at the `/` search prompt, while it is open.
     search_prompt: Option<String>,
     last_search: String,
@@ -219,7 +222,8 @@ impl App {
             quit_armed: false,
             mode: Mode::Normal,
             visual_anchor: 0,
-            pending_key: None,
+            pending: normal::Pending::default(),
+            last_typed: None,
             search_prompt: None,
             last_search: String::new(),
             mouse_anchor: None,
@@ -765,6 +769,7 @@ impl App {
         if self.overlay.is_some() || self.search_prompt.is_some() {
             return;
         }
+        self.last_typed = None;
         let (left, top, content_height) = self.text_origin;
         // Presses outside the text (a sidebar or the buffer bar) are not for it.
         let inside = mouse.column >= left && mouse.row >= top && mouse.row - top < content_height;
@@ -785,7 +790,7 @@ impl App {
                     self.mode = Mode::Normal;
                 }
                 self.mouse_anchor = Some(at);
-                self.pending_key = None;
+                self.pending = normal::Pending::default();
                 self.status_msg = None;
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -1107,25 +1112,15 @@ impl App {
             return Ok(false);
         }
 
-        // Two-key commands. A user binding on the first key takes precedence.
-        let pending = self.pending_key.take();
-        if self.mode == Mode::Normal && !key.modifiers.ctrl && !key.modifiers.alt {
-            if let KeyCode::Char(c @ ('g' | 'y' | 'd')) = key.code {
-                // `gd`: `d` completes a pending `g` before it can start `dd`.
-                if pending == Some('g') && c == 'd' {
-                    return self.execute(Command::GotoDefinition);
-                }
-                if !self.keys.0.get(&mode_chord).is_some_and(|b| !b.is_empty()) {
-                    if pending != Some(c) {
-                        self.pending_key = Some(c);
-                        return Ok(false);
-                    }
-                    return self.execute(match c {
-                        'g' => Command::MoveDocStart,
-                        'y' => Command::Copy,
-                        _ => Command::Cut,
-                    });
-                }
+        let mut times = 1;
+        if self.mode == Mode::Insert {
+            if self.insert_sequence(&key)? {
+                return Ok(false);
+            }
+        } else {
+            match self.normal_key(&key)? {
+                normal::Handled::Done => return Ok(false),
+                normal::Handled::Pass(count) => times = count,
             }
         }
 
@@ -1140,6 +1135,12 @@ impl App {
                 return Ok(false);
             }
             if let Some(cmd) = from_name(&command) {
+                // A count repeats commands that do not change mode.
+                if cmd.is_repeatable() {
+                    for _ in 1..times {
+                        self.execute(cmd.clone())?;
+                    }
+                }
                 return self.execute(cmd);
             }
             self.status_msg = Some(format!("Bound to '{command}' but that command is not available"));
@@ -1315,6 +1316,8 @@ impl App {
             Command::Save => self.save_active()?,
             Command::Reload => self.reload_active()?,
             Command::NewFile => self.prompt_new_file(),
+            Command::HalfPageDown => self.half_page(true),
+            Command::HalfPageUp => self.half_page(false),
             Command::NextBuffer => self.cycle_buffer(1),
             Command::PrevBuffer => self.cycle_buffer(-1),
             Command::CloseBuffer => self.close_buffer(self.active),

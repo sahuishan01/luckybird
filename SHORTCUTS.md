@@ -237,3 +237,42 @@ Formatting uses the language's formatter, which must be on `PATH`: `rustfmt` (Ru
 [editor]
 format_on_save = true
 ```
+
+## Editing commands (Normal mode)
+
+Type a number first to repeat: `3j`, `5x`, `2dd`, `d3w`.
+
+| Keys | Action |
+|------|--------|
+| `i` / `a` | Insert at / after the cursor |
+| `I` / `A` | Insert at the start / end of the line |
+| `o` / `O` | New line below / above |
+| `d`, `c`, `y` + motion | Delete / change / copy that far, e.g. `dw`, `cw`, `y$`, `d}`, `dt)`, `ciw` |
+| `dd` / `cc` / `yy` | Delete / change / copy whole lines |
+| `D` / `C` / `Y` | Delete to line end / change to line end / copy line |
+| `x` / `X` | Delete the character under / before the cursor |
+| `s` / `S` | Change character / line |
+| `r` + char | Replace the character |
+| `~` | Switch upper / lower case |
+| `J` | Join the next line to this one |
+| `p` / `P` | Paste after / before |
+| `u` / `Ctrl-r` | Undo / redo |
+| `>` / `<` / `=` | Indent / outdent / format file |
+
+Deleted and changed text goes to the clipboard.
+
+| Motion | Moves to |
+|--------|----------|
+| `h` `j` `k` `l` | Left, down, up, right |
+| `w` / `b` / `e` | Next word / previous word / end of word |
+| `0` / `^` / `$` | Line start / first non-blank / line end |
+| `gg` / `G` / `5G` | First line / last line / line 5 |
+| `{` / `}` | Previous / next blank line |
+| `%` | Matching bracket |
+| `f` / `t` + char | Onto / just before the next such character on the line (`F` / `T` backwards) |
+| `Ctrl-d` / `Ctrl-u` | Half a page down / up |
+| `/`, `n`, `N`, `*` | Search, next, previous, search the word under the cursor |
+
+## Using `jk` to leave Insert mode
+
+Press `F1` > **Keyboard shortcuts...**, search `back to normal`, press `Enter`, then type `j` and `k`. This replaces the action's other keys. Typing `j` then `k` within a second returns to Normal mode.

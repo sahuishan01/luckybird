@@ -43,6 +43,8 @@ pub enum Command {
     Save,
     Reload,
     NewFile,
+    HalfPageDown,
+    HalfPageUp,
     IndentLines,
     OutdentLines,
     FormatDocument,
@@ -85,6 +87,34 @@ pub enum Command {
     OpenLineAbove,
 }
 
+impl Command {
+    /// Commands a count such as `3j` may run several times.
+    pub fn is_repeatable(&self) -> bool {
+        matches!(
+            self,
+            Command::MoveLeft
+                | Command::MoveRight
+                | Command::MoveUp
+                | Command::MoveDown
+                | Command::MoveWordForward
+                | Command::MoveWordBackward
+                | Command::MoveWordEnd
+                | Command::PageUp
+                | Command::PageDown
+                | Command::HalfPageUp
+                | Command::HalfPageDown
+                | Command::DeleteForward
+                | Command::Paste
+                | Command::Undo
+                | Command::Redo
+                | Command::IndentLines
+                | Command::OutdentLines
+                | Command::SearchNext
+                | Command::SearchPrev
+        )
+    }
+}
+
 /// Parse a command name string (from config keybindings or command palette)
 /// into a `Command`.
 ///
@@ -122,6 +152,8 @@ pub fn from_name(name: &str) -> Option<Command> {
         "save"                => Some(Command::Save),
         "reload"              => Some(Command::Reload),
         "new_buffer"          => Some(Command::NewFile),
+        "half_page_down"      => Some(Command::HalfPageDown),
+        "half_page_up"        => Some(Command::HalfPageUp),
         "indent"              => Some(Command::IndentLines),
         "outdent"             => Some(Command::OutdentLines),
         "format"              => Some(Command::FormatDocument),

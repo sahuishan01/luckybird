@@ -156,6 +156,8 @@ impl App {
     }
 
     fn accept_suggestion(&mut self) -> anyhow::Result<()> {
+        // The word changed without typing, so no key sequence is in progress.
+        self.last_typed = None;
         let Some(suggestions) = self.suggestions.take() else {
             return Ok(());
         };

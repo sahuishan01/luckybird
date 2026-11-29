@@ -63,6 +63,8 @@ const BUILTIN: &[(Scope, &str, &str)] = &[
     (Scope::Global, "save", "Save"),
     (Scope::Global, "new_buffer", "New file"),
     (Scope::Global, "format", "Format document"),
+    (Scope::Normal, "half_page_down", "Half page down"),
+    (Scope::Normal, "half_page_up", "Half page up"),
     (Scope::Normal, "indent", "Indent lines"),
     (Scope::Normal, "outdent", "Outdent lines"),
     (Scope::Insert, "outdent", "Outdent line"),
@@ -179,7 +181,11 @@ pub fn rejection(action: &Action, chord: &str) -> Option<&'static str> {
     let types_text = chord.chars().count() == 1
         || matches!(chord, "space" | "enter" | "tab" | "backspace");
     if types_text && action.scope != Scope::Normal {
-        return Some("that key types text here; add Ctrl or Alt");
+        return Some(if action.scope == Scope::Insert {
+            "use two typing keys (like jk), or add Ctrl or Alt"
+        } else {
+            "that key types text here; add Ctrl or Alt"
+        });
     }
     None
 }
@@ -248,7 +254,8 @@ pub fn apply(change: &Change, defaults: &KeyMap, user: &mut BTreeMap<String, Str
 enum Step {
     List,
     /// Waiting for the new key.
-    Capture { action: Action, message: String },
+    /// `typed` holds the first key of a two-key Insert sequence.
+    Capture { action: Action, message: String, typed: String },
     /// The captured key belongs to something else.
     Confirm { action: Action, chord: String, taken_by: String },
 }
@@ -307,20 +314,38 @@ impl ShortcutPanel {
     pub fn handle_key(&mut self, key: &KeyEvent2, chord: &str) -> PanelOutcome {
         let escape = matches!(key.code, KeyCode::Escape);
         match &self.step {
-            Step::Capture { action, .. } => {
+            Step::Capture { action, typed, .. } => {
                 let action = action.clone();
+                let mut typed = typed.clone();
                 if escape {
                     self.step = Step::List;
-                } else if chord.is_empty() {
-                    self.step = Step::Capture { action, message: "that key is not supported".into() };
-                } else if let Some(why) = rejection(&action, chord) {
-                    self.step = Step::Capture { action, message: format!("{chord}: {why}") };
-                } else if let Some((_, command)) = competing(&self.keys, &action, chord).first() {
+                    return PanelOutcome::Stay;
+                }
+                // In Insert mode a typing key starts a two-key sequence.
+                let typing = chord.chars().count() == 1;
+                let chord = if action.scope == Scope::Insert && typing {
+                    typed.push_str(chord);
+                    if typed.chars().count() < 2 {
+                        let message = format!("{typed} ... now the second key");
+                        self.step = Step::Capture { action, message, typed };
+                        return PanelOutcome::Stay;
+                    }
+                    typed
+                } else {
+                    chord.to_owned()
+                };
+                let retry = |action, message| Step::Capture { action, message, typed: String::new() };
+                if chord.is_empty() {
+                    self.step = retry(action, "that key is not supported".to_owned());
+                } else if let Some(why) = rejection(&action, &chord) {
+                    let message = format!("{chord}: {why}");
+                    self.step = retry(action, message);
+                } else if let Some((_, command)) = competing(&self.keys, &action, &chord).first() {
                     let taken_by = self.title_of(command);
-                    self.step = Step::Confirm { action, chord: chord.to_owned(), taken_by };
+                    self.step = Step::Confirm { action, chord, taken_by };
                 } else {
                     self.step = Step::List;
-                    return PanelOutcome::Change(Change::Bind { action, chord: chord.to_owned() });
+                    return PanelOutcome::Change(Change::Bind { action, chord });
                 }
                 PanelOutcome::Stay
             }
@@ -359,7 +384,8 @@ impl ShortcutPanel {
         match key.code {
             KeyCode::Enter => {
                 if let Some(action) = selected {
-                    self.step = Step::Capture { action, message: String::new() };
+                    self.step =
+                        Step::Capture { action, message: String::new(), typed: String::new() };
                 }
             }
             KeyCode::Delete => {
@@ -400,7 +426,7 @@ impl ShortcutPanel {
             footer: footer.to_owned(),
         };
         match &self.step {
-            Step::Capture { action, message } => {
+            Step::Capture { action, message, .. } => {
                 let mut rows = vec![
                     line(format!("{} ({})", action.title, action.scope.label())),
                     line("Press the new key...".to_owned()),
@@ -576,6 +602,19 @@ mod tests {
         assert_eq!(p.handle_key(&key(KeyCode::Null), "ctrl-s"), PanelOutcome::Stay);
         assert_eq!(p.model().title, "Key already in use");
         assert!(matches!(p.handle_key(&key(KeyCode::Enter), "enter"), PanelOutcome::Change(_)));
+    }
+
+    #[test]
+    fn two_typing_keys_make_an_insert_sequence() {
+        let mut p = panel();
+        search(&mut p, "back to normal");
+        p.handle_key(&key(KeyCode::Enter), "enter");
+        assert_eq!(p.handle_key(&key(KeyCode::Char('j')), "j"), PanelOutcome::Stay);
+        let outcome = p.handle_key(&key(KeyCode::Char('k')), "k");
+        assert!(matches!(
+            outcome,
+            PanelOutcome::Change(Change::Bind { ref chord, .. }) if chord == "jk"
+        ));
     }
 
     #[test]
