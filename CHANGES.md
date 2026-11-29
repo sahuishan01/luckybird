@@ -964,3 +964,26 @@ User asked for a way to create and open a new file.
 
 ### Follow-ups
 - Paths are relative to the folder the editor was started in.
+
+---
+
+## LB-0037 — Release v0.3.0
+
+- **Date**: 2026-11-29
+- **Crate(s)**: workspace
+- **Agent**: Claude
+
+### What changed
+- Workspace version 0.2.0 -> 0.3.0.
+
+### Why
+User asked to release the work since v0.2.0.
+
+### Budget impact
+- Binary delta: none from the version change
+- Startup delta: not measured
+- RSS delta: not measured
+- New deps: none
+
+### Follow-ups
+- Windows is the only platform with a published editor binary.
