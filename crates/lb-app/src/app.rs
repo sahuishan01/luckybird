@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use anyhow::Context;
-use lb_config::{Config, KeyMap};
+use lb_config::{Config, CursorCfg, CursorShape, KeyMap};
 use lb_core::{
     move_char_left, move_char_right, move_doc_end, move_doc_start, move_line_down,
     move_line_end, move_line_start, move_line_up, move_word_backward, move_word_end, move_word_forward,
@@ -15,7 +15,7 @@ use lb_tui::{
         Diagnostic as TuiDiagnostic, DiagnosticSeverity as TuiSev, Highlight as TuiHighlight,
         InlineHint, SuggestionBox, TabItem, View,
     },
-    byte_at_screen, horizontal_scroll, text_area, EditorEvent, KeyCode, KeyEvent2, MouseButton, MouseEvent, MouseEventKind,
+    byte_at_screen, horizontal_scroll, CursorShape as TuiCursor, text_area, EditorEvent, KeyCode, KeyEvent2, MouseButton, MouseEvent, MouseEventKind,
     OverlayModel, OverlayRow, StatusLine, Tui,
 };
 use tracing::{debug, warn};
@@ -450,6 +450,7 @@ impl App {
             Outcome::Stay => {}
             Outcome::Close => self.overlay = None,
             Outcome::Shortcut(change) => self.change_shortcut(&change),
+            Outcome::Cursor(cursor) => self.change_cursor(cursor),
             Outcome::Chosen(kind, index) => {
                 self.overlay = None;
                 self.choose(kind, index)?;
@@ -521,6 +522,9 @@ impl App {
             }
             MenuAction::Quit => return self.execute(Command::Quit),
             MenuAction::ForceQuit => return self.execute(Command::ForceQuit),
+            MenuAction::CursorStyle => {
+                self.overlay = Some(Overlay::Cursor { cursor: self.config.cursor, selected: 0 });
+            }
             MenuAction::Shortcuts => {
                 let actions = shortcuts::actions(self.plugins.commands());
                 let panel = ShortcutPanel::new(actions, self.keys.clone());
@@ -535,6 +539,35 @@ impl App {
             }
         }
         Ok(false)
+    }
+
+    // ── Cursor ────────────────────────────────────────────────────────────
+
+    /// The shape for the current mode.
+    fn cursor_shape(&self) -> TuiCursor {
+        let shape = match self.mode {
+            Mode::Normal => self.config.cursor.normal,
+            Mode::Insert => self.config.cursor.insert,
+            Mode::Visual | Mode::VisualLine => self.config.cursor.visual,
+        };
+        match shape {
+            CursorShape::Block => TuiCursor::Block,
+            CursorShape::BlinkingBlock => TuiCursor::BlinkingBlock,
+            CursorShape::Bar => TuiCursor::Bar,
+            CursorShape::BlinkingBar => TuiCursor::BlinkingBar,
+            CursorShape::Underline => TuiCursor::Underline,
+            CursorShape::BlinkingUnderline => TuiCursor::BlinkingUnderline,
+        }
+    }
+
+    fn change_cursor(&mut self, cursor: CursorCfg) {
+        self.config.cursor = cursor;
+        if let Some(path) = lb_config::default_cursor_path() {
+            if let Err(e) = lb_config::save_cursor(&path, &cursor) {
+                warn!(error = %e, "saving cursor style failed");
+                self.status_msg = Some(format!("Cursor changed but not saved: {e}"));
+            }
+        }
     }
 
     // ── Shortcuts ─────────────────────────────────────────────────────────
@@ -1446,6 +1479,7 @@ impl App {
             .as_ref()
             .map(Overlay::model)
             .or_else(|| layout.overlay.map(panel_model));
+        let cursor_shape = self.cursor_shape();
         let mut view = View {
             buffer: &buffer,
             selection: &selection,
@@ -1455,6 +1489,7 @@ impl App {
             suggestions: suggestions.as_ref(),
             status,
             scroll_offset,
+            cursor_shape,
             hscroll: self.buffers[active].hscroll,
             overlay: overlay_model.as_ref(),
             sidebar: sidebar.as_ref(),

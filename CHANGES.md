@@ -1085,3 +1085,28 @@ Typing past the right edge hid the cursor.
 
 ### Follow-ups
 - No soft wrap.
+
+---
+
+## LB-0042 — Configurable cursor shape per mode
+
+- **Date**: 2026-12-01
+- **Crate(s)**: lb-config, lb-tui, lb-app
+- **Agent**: Claude
+
+### What changed
+- `[cursor]` in `config.toml` and a "Cursor style..." menu panel set block / bar / underline, steady or blinking, for Normal, Insert and Visual mode; the panel saves to `cursor.toml`.
+- The terminal cursor style is set when it changes and restored on exit. The editor paints its own block only for the steady block.
+
+### Why
+User asked to customise the cursor per mode.
+
+### Budget impact
+- Binary delta: negligible
+- Startup delta: one small file read
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- Cursor colour is not configurable.
+- Not tried in a real terminal.

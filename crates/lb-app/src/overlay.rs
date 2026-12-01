@@ -1,6 +1,7 @@
 //! The actions overlay: a searchable menu (`Ctrl-Space` or `F1`), language
 //! pickers and one-line prompts. In lists, typing filters the entries.
 
+use lb_config::{CursorCfg, CursorShape};
 use lb_plugin::PluginCommand;
 
 use lb_tui::{KeyCode, KeyEvent2, OverlayModel, OverlayRow};
@@ -29,6 +30,7 @@ pub enum MenuAction {
     Plugin(&'static str),
     InstallPlugin,
     Shortcuts,
+    CursorStyle,
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +57,7 @@ const MENU: &[MenuEntry] = &[
     MenuEntry { section: "Language", label: "Install language server...", action: MenuAction::InstallServer },
     MenuEntry { section: "Plugins", label: "Install plugin...", action: MenuAction::InstallPlugin },
     MenuEntry { section: "Settings", label: "Keyboard shortcuts...", action: MenuAction::Shortcuts },
+    MenuEntry { section: "Settings", label: "Cursor style...", action: MenuAction::CursorStyle },
     MenuEntry { section: "Session", label: "Quit", action: MenuAction::Quit },
     MenuEntry { section: "Session", label: "Quit without saving", action: MenuAction::ForceQuit },
 ];
@@ -80,6 +83,8 @@ pub enum Overlay {
     Pick { kind: PickKind, items: Vec<String>, query: String, selected: usize },
     Input { kind: InputKind, text: String },
     Shortcuts(ShortcutPanel),
+    /// Pick the cursor shape of each mode.
+    Cursor { cursor: CursorCfg, selected: usize },
     /// Read-only text, such as hover documentation.
     Info { title: String, lines: Vec<String>, scroll: usize },
     /// `(label, detail)` entries filtered by `query`.
@@ -110,6 +115,8 @@ pub enum Outcome {
     Picked(PickKind, String),
     Submitted(InputKind, String),
     Shortcut(Change),
+    /// The user changed a cursor shape.
+    Cursor(CursorCfg),
     /// Index into the list's original items.
     Chosen(ListKind, usize),
 }
@@ -196,6 +203,21 @@ impl Overlay {
                         .get(*selected)
                         .map_or(Outcome::Stay, |i| Outcome::Chosen(*kind, *i)),
                 }
+            }
+            Overlay::Cursor { cursor, selected } => {
+                if let Some(step) = list_step(key) {
+                    *selected = moved(*selected, MODES.len(), step);
+                    return Outcome::Stay;
+                }
+                let forward = match key.code {
+                    KeyCode::Enter | KeyCode::Right | KeyCode::Char('l' | ' ') => true,
+                    KeyCode::Left | KeyCode::Char('h') => false,
+                    KeyCode::Escape | KeyCode::Char('q') => return Outcome::Close,
+                    _ => return Outcome::Stay,
+                };
+                let shape = shape_of(cursor, *selected);
+                *shape = shape.cycle(forward);
+                Outcome::Cursor(*cursor)
             }
             Overlay::Shortcuts(_) => Outcome::Stay,
             Overlay::Input { kind, text } => match key.code {
@@ -319,6 +341,23 @@ impl Overlay {
                     footer: FOOTER.to_owned(),
                 }
             }
+            Overlay::Cursor { cursor, selected } => {
+                let mut shown = *cursor;
+                OverlayModel {
+                    title: "Cursor style".to_owned(),
+                    rows: MODES
+                        .iter()
+                        .enumerate()
+                        .map(|(i, mode)| OverlayRow {
+                            text: format!("{mode:<14} < {} >", shape_of(&mut shown, i).name()),
+                            selectable: true,
+                        })
+                        .collect(),
+                    selected: Some(*selected),
+                    input: None,
+                    footer: "j/k mode  h/l change  Esc close".to_owned(),
+                }
+            }
             Overlay::Shortcuts(panel) => panel.model(),
             Overlay::Input { kind, text } => OverlayModel {
                 title: match kind {
@@ -382,6 +421,26 @@ fn edit_list(key: &KeyEvent2, query: &mut String, selected: &mut usize, count: u
             ListKey::Handled
         }
         _ => ListKey::Handled,
+    }
+}
+
+const MODES: [&str; 3] = ["Normal mode", "Insert mode", "Visual mode"];
+
+/// The setting shown in row `index` of the cursor panel.
+fn shape_of(cursor: &mut CursorCfg, index: usize) -> &mut CursorShape {
+    match index {
+        0 => &mut cursor.normal,
+        1 => &mut cursor.insert,
+        _ => &mut cursor.visual,
+    }
+}
+
+/// Movement in a list that has no search field.
+fn list_step(key: &KeyEvent2) -> Option<isize> {
+    match key.code {
+        KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => Some(1),
+        KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => Some(-1),
+        _ => None,
     }
 }
 
@@ -453,7 +512,7 @@ mod tests {
         o.handle_key(&ctrl('k'), "");
         o.handle_key(&key(KeyCode::Up), "");
         o.handle_key(&key(KeyCode::BackTab), "");
-        assert!(matches!(o, Overlay::Menu { selected: 17, .. }));
+        assert!(matches!(o, Overlay::Menu { selected: 18, .. }));
     }
 
     #[test]
@@ -522,6 +581,19 @@ mod tests {
             o.handle_key(&key(KeyCode::Enter), ""),
             Outcome::Action(MenuAction::Plugin("explorer.toggle"))
         );
+    }
+
+    #[test]
+    fn cursor_panel_changes_one_mode_at_a_time() {
+        let mut o = Overlay::Cursor { cursor: CursorCfg::default(), selected: 0 };
+        o.handle_key(&ch('j'), "j");
+        let Outcome::Cursor(cursor) = o.handle_key(&ch('l'), "l") else {
+            panic!("expected a change");
+        };
+        assert_eq!(cursor.insert, CursorShape::BlinkingBlock);
+        assert_eq!(cursor.normal, CursorShape::Block);
+        assert!(o.model().rows[1].text.contains("blinking block"));
+        assert_eq!(o.handle_key(&key(KeyCode::Escape), "escape"), Outcome::Close);
     }
 
     #[test]

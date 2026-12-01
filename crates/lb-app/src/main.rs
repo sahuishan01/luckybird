@@ -108,7 +108,14 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Load config.
-    let config = Config::load_default().unwrap_or_default();
+    let mut config = Config::load_default().unwrap_or_default();
+    if let Some(path) = lb_config::default_cursor_path() {
+        match lb_config::load_cursor(&path) {
+            Ok(Some(cursor)) => config.cursor = cursor,
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "cursor.toml ignored"),
+        }
+    }
 
     // Build subsystems.
     let syntax = SyntaxManager::new(config_grammar_dir(), config_query_dir());

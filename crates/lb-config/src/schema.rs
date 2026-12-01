@@ -14,6 +14,7 @@ pub struct Config {
     #[serde(rename = "plugin", default)]
     pub plugins: Vec<PluginCfg>,
     pub theme: ThemeCfg,
+    pub cursor: crate::cursor::CursorCfg,
 }
 
 impl Default for Config {
@@ -24,6 +25,7 @@ impl Default for Config {
             keys: KeyMap::builtin_defaults(),
             plugins: Vec::new(),
             theme: ThemeCfg::default(),
+            cursor: crate::cursor::CursorCfg::default(),
         }
     }
 }

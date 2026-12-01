@@ -76,6 +76,18 @@ pub struct SuggestionBox {
     pub back: u16,
 }
 
+/// How the terminal draws the cursor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    BlinkingBlock,
+    Bar,
+    BlinkingBar,
+    Underline,
+    BlinkingUnderline,
+}
+
 /// One entry of the top buffer bar.
 #[derive(Debug, Clone)]
 pub struct TabItem {
@@ -96,6 +108,7 @@ pub struct View<'a> {
     pub highlights: &'a [Highlight],
     /// Screen columns of each line scrolled off to the left.
     pub hscroll: u16,
+    pub cursor_shape: CursorShape,
     /// Completion popup, if one is open.
     pub suggestions: Option<&'a SuggestionBox>,
     /// Text the server adds between characters, sorted by `byte`.
@@ -532,7 +545,8 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
         cursor_column(view, cursor_line_start, cursor_text.trim_end_matches(['\n', '\r']));
     let cursor_col_byte = cursor_byte.saturating_sub(cursor_line_start);
     let cursor_screen_row = cursor_line.saturating_sub(view.scroll_offset) as u16;
-    if cursor_line >= view.scroll_offset
+    if view.cursor_shape == CursorShape::Block
+        && cursor_line >= view.scroll_offset
         && cursor_screen_row < area.height
         && cursor_visual_col >= view.hscroll
         && cursor_visual_col - view.hscroll < area.width
@@ -714,6 +728,7 @@ mod tests {
             diagnostics: &[],
             hints: &[],
             hscroll: 0,
+            cursor_shape: CursorShape::Block,
             suggestions: None,
             status,
             scroll_offset: 0,

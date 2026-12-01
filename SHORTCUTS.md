@@ -276,3 +276,18 @@ Deleted and changed text goes to the clipboard.
 ## Using `jk` to leave Insert mode
 
 Press `F1` > **Keyboard shortcuts...**, search `back to normal`, press `Enter`, then type `j` and `k`. This replaces the action's other keys. Typing `j` then `k` within a second returns to Normal mode.
+
+## Cursor style
+
+`F1` > **Cursor style...** sets the cursor for Normal, Insert and Visual mode separately: `j` / `k` choose the mode, `h` / `l` (or `Enter`) change the shape. Shapes: block, bar, underline, each steady or blinking. The change applies when the panel closes and is saved to `cursor.toml` next to `config.toml`.
+
+You can also set it in `config.toml` (a choice made in the panel overrides this):
+
+```toml
+[cursor]
+normal = "block"
+insert = "blinking-bar"
+visual = "underline"
+```
+
+Names: `block`, `blinking-block`, `bar`, `blinking-bar`, `underline`, `blinking-underline`. Your terminal draws the shape, and some older consoles ignore it.

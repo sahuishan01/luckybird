@@ -11,9 +11,11 @@
 pub mod diff;
 pub mod keymap;
 pub mod load;
+pub mod cursor;
 pub mod overrides;
 pub mod schema;
 
+pub use cursor::{default_cursor_path, load_cursor, save_cursor, CursorCfg, CursorShape};
 pub use diff::ConfigDelta;
 pub use keymap::{parse_chord, Key, KeyChord, KeyParseError, Modifiers};
 pub use load::{default_config_path, ConfigError};
