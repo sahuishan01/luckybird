@@ -16,6 +16,6 @@ pub mod term;
 
 pub use event::{read_burst, read_event, EditorEvent, KeyCode, KeyEvent2, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 pub use overlay::{OverlayModel, OverlayRow};
-pub use render::{byte_at_screen, text_area, Diagnostic, DiagnosticSeverity, Highlight, InlineHint, SuggestionBox, TabItem, View};
+pub use render::{byte_at_screen, horizontal_scroll, text_area, Diagnostic, DiagnosticSeverity, Highlight, InlineHint, SuggestionBox, TabItem, View};
 pub use statusline::StatusLine;
 pub use term::Tui;

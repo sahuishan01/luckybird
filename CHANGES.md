@@ -1061,3 +1061,27 @@ User asked to release the formatting and editing-key work.
 
 ### Follow-ups
 - Windows is the only platform with a published editor binary.
+
+---
+
+## LB-0041 — Scroll sideways to follow the cursor
+
+- **Date**: 2026-12-01
+- **Crate(s)**: lb-tui, lb-app
+- **Agent**: Claude
+
+### What changed
+- The text view scrolls horizontally to keep the cursor visible with a small margin, and returns to the line start when the cursor fits there. Cursor, inline hints, popups and mouse clicks account for the offset.
+- Column positions count every character, including tabs, as at least one cell, matching how text is drawn.
+
+### Why
+Typing past the right edge hid the cursor.
+
+### Budget impact
+- Binary delta: negligible
+- Startup delta: no change
+- RSS delta: no change
+- New deps: none
+
+### Follow-ups
+- No soft wrap.

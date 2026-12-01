@@ -15,7 +15,7 @@ use lb_tui::{
         Diagnostic as TuiDiagnostic, DiagnosticSeverity as TuiSev, Highlight as TuiHighlight,
         InlineHint, SuggestionBox, TabItem, View,
     },
-    byte_at_screen, text_area, EditorEvent, KeyCode, KeyEvent2, MouseButton, MouseEvent, MouseEventKind,
+    byte_at_screen, horizontal_scroll, text_area, EditorEvent, KeyCode, KeyEvent2, MouseButton, MouseEvent, MouseEventKind,
     OverlayModel, OverlayRow, StatusLine, Tui,
 };
 use tracing::{debug, warn};
@@ -52,6 +52,8 @@ pub struct OpenBuffer {
     /// Version the language server last received.
     pub lsp_synced: Option<i32>,
     pub scroll_offset: usize,
+    /// Columns scrolled off to the left.
+    pub hscroll: u16,
 }
 
 impl OpenBuffer {
@@ -69,6 +71,7 @@ impl OpenBuffer {
             lsp_version: 0,
             lsp_synced: None,
             scroll_offset: 0,
+            hscroll: 0,
         }
     }
 
@@ -86,6 +89,7 @@ impl OpenBuffer {
             lsp_version: 1,
             lsp_synced: None,
             scroll_offset: 0,
+            hscroll: 0,
         }
     }
 
@@ -780,6 +784,7 @@ impl App {
         }
         let buf = &mut self.buffers[self.active];
         let last_line = buf.buffer.len_lines().saturating_sub(1);
+        let column = column.saturating_add(buf.hscroll);
         let at = byte_at_screen(&buf.buffer, &hints, buf.scroll_offset, column, row);
         match mouse.kind {
             MouseEventKind::ScrollUp => buf.scroll_offset = buf.scroll_offset.saturating_sub(3),
@@ -1441,7 +1446,7 @@ impl App {
             .as_ref()
             .map(Overlay::model)
             .or_else(|| layout.overlay.map(panel_model));
-        let view = View {
+        let mut view = View {
             buffer: &buffer,
             selection: &selection,
             highlights: &highlights,
@@ -1450,6 +1455,7 @@ impl App {
             suggestions: suggestions.as_ref(),
             status,
             scroll_offset,
+            hscroll: self.buffers[active].hscroll,
             overlay: overlay_model.as_ref(),
             sidebar: sidebar.as_ref(),
             tabs: tabs.as_deref(),
@@ -1457,6 +1463,9 @@ impl App {
         };
 
         let (width, height) = self.tui.size().unwrap_or((80, 24));
+        // Follow the cursor sideways.
+        view.hscroll = horizontal_scroll(&view, width, height);
+        self.buffers[active].hscroll = view.hscroll;
         self.text_origin = text_area(&view, width, height);
         self.tui.render(&view)?;
         Ok(())

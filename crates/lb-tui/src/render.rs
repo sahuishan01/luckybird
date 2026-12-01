@@ -94,6 +94,8 @@ pub struct View<'a> {
     pub selection: &'a Selection,
     /// Syntax highlights (sorted, non-overlapping).
     pub highlights: &'a [Highlight],
+    /// Screen columns of each line scrolled off to the left.
+    pub hscroll: u16,
     /// Completion popup, if one is open.
     pub suggestions: Option<&'a SuggestionBox>,
     /// Text the server adds between characters, sorted by `byte`.
@@ -280,6 +282,32 @@ pub fn text_area(view: &View, width: u16, height: u16) -> (u16, u16, u16) {
     (text.x, text.y, text.height)
 }
 
+/// Columns kept visible on each side of the cursor while scrolling sideways.
+const SIDE_MARGIN: u16 = 5;
+
+/// The horizontal scroll that keeps the cursor in view on a `width` x `height`
+/// screen, starting from `view.hscroll` and moving no more than needed. Lines
+/// are shown from their start whenever the cursor fits that way.
+pub fn horizontal_scroll(view: &View, width: u16, height: u16) -> u16 {
+    let text = areas(view, Rect { x: 0, y: 0, width, height }).text;
+    let room = text.width.saturating_sub(gutter_width(view.buffer.len_lines()));
+    let cursor = view.selection.cursor();
+    let line = view.buffer.byte_to_line(cursor).unwrap_or(0);
+    let start = view.buffer.line_to_byte(line).unwrap_or(0);
+    let content = view.buffer.line(line).map(|l| l.to_string()).unwrap_or_default();
+    let column = cursor_column(view, start, content.trim_end_matches(['\n', '\r']));
+    let margin = SIDE_MARGIN.min(room / 4);
+    if room == 0 || column.saturating_add(margin) < room {
+        0
+    } else if column < view.hscroll.saturating_add(margin) {
+        column.saturating_sub(margin)
+    } else if column.saturating_add(margin) >= view.hscroll.saturating_add(room) {
+        column.saturating_add(margin).saturating_add(1) - room
+    } else {
+        view.hscroll
+    }
+}
+
 /// The buffer byte under screen cell (`column`, `row`) of the text view.
 /// Clicks in the gutter map to the line start, clicks past the end of a line to
 /// its end, and clicks below the text to the last line.
@@ -432,7 +460,7 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
         let mut visual_col: u16 = 0;
         let mut byte_pos: usize = 0;
         for ch in line_text.chars() {
-            if visual_col >= area.width {
+            if visual_col >= view.hscroll.saturating_add(area.width) {
                 break;
             }
             let ch_w = UnicodeWidthStr::width(ch.encode_utf8(&mut [0u8; 4])) as u16;
@@ -441,10 +469,10 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
                 .any(|(s, e)| byte_pos >= *s && byte_pos < *e);
 
             while let Some(hint) = view.hints.get(hint_idx).filter(|h| h.byte <= line_abs_start + byte_pos) {
-                visual_col = draw_hint(hint, area, visual_col, y, line_style, buf);
+                visual_col = draw_hint(hint, area, view.hscroll, visual_col, y, line_style, buf);
                 hint_idx += 1;
             }
-            if visual_col >= area.width {
+            if visual_col >= view.hscroll.saturating_add(area.width) {
                 break;
             }
             let abs = line_abs_start + byte_pos;
@@ -478,14 +506,18 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
                 None => style,
             };
 
-            buf.set_string(area.left() + visual_col, y, &ch.to_string(), style);
+            // Characters scrolled off to the left are skipped.
+            if visual_col >= view.hscroll {
+                let x = area.left() + (visual_col - view.hscroll);
+                buf.set_string(x, y, ch.to_string(), style);
+            }
             visual_col += ch_w.max(1);
             byte_pos += ch.len_utf8();
         }
         // Hints after the last character, such as a chain's type.
         let line_abs_end = line_abs_start + line_text.len();
         while let Some(hint) = view.hints.get(hint_idx).filter(|h| h.byte <= line_abs_end) {
-            visual_col = draw_hint(hint, area, visual_col, y, line_style, buf);
+            visual_col = draw_hint(hint, area, view.hscroll, visual_col, y, line_style, buf);
             hint_idx += 1;
         }
     }
@@ -502,9 +534,10 @@ fn render_text(view: &View, area: Rect, buf: &mut RatBuf) {
     let cursor_screen_row = cursor_line.saturating_sub(view.scroll_offset) as u16;
     if cursor_line >= view.scroll_offset
         && cursor_screen_row < area.height
-        && cursor_visual_col < area.width
+        && cursor_visual_col >= view.hscroll
+        && cursor_visual_col - view.hscroll < area.width
     {
-        let cell_x = area.left() + cursor_visual_col;
+        let cell_x = area.left() + (cursor_visual_col - view.hscroll);
         let cell_y = area.top() + cursor_screen_row;
         let cursor_style = Style::new()
             .fg(Color::Black)
@@ -577,17 +610,33 @@ fn gutter_width(line_count: usize) -> u16 {
 /// Convert a UTF-8 byte column to a visual (terminal cell) column.
 fn byte_to_visual_col(line: &str, byte_col: usize) -> u16 {
     let prefix = line.get(..byte_col).unwrap_or(line);
-    UnicodeWidthStr::width(prefix) as u16
+    // As in `render_text`: every character, tabs included, takes at least a cell.
+    prefix
+        .chars()
+        .map(|c| UnicodeWidthStr::width(c.encode_utf8(&mut [0u8; 4])).max(1) as u16)
+        .fold(0, u16::saturating_add)
 }
 
-/// Draw `hint` at `col` and return the column after it.
-fn draw_hint(hint: &InlineHint, area: Rect, col: u16, y: u16, base: Style, buf: &mut RatBuf) -> u16 {
-    if col >= area.width {
-        return col;
+/// Draw `hint`, which starts at line column `col`, and return the column after
+/// it. Only the part to the right of `hscroll` is visible.
+fn draw_hint(
+    hint: &InlineHint,
+    area: Rect,
+    hscroll: u16,
+    col: u16,
+    y: u16,
+    base: Style,
+    buf: &mut RatBuf,
+) -> u16 {
+    let after = col.saturating_add(hint.text.width() as u16);
+    let hidden = hscroll.saturating_sub(col);
+    let at = col.saturating_sub(hscroll);
+    if at < area.width && after > hscroll {
+        let shown: String = hint.text.chars().skip(usize::from(hidden)).collect();
+        let style = base.fg(HINT_COLOUR).add_modifier(Modifier::ITALIC);
+        buf.set_stringn(area.left() + at, y, shown, usize::from(area.width - at), style);
     }
-    let style = base.fg(HINT_COLOUR).add_modifier(Modifier::ITALIC);
-    let (end, _) = buf.set_stringn(area.left() + col, y, &hint.text, (area.width - col) as usize, style);
-    end - area.left()
+    after
 }
 
 /// Screen column, within the text area, of the cursor on its line.
@@ -628,9 +677,12 @@ fn cursor_screen_pos(view: &View, area: Rect) -> Option<ratatui::layout::Positio
     let line_text = line_str.trim_end_matches(['\n', '\r']);
     let gutter_w = gutter_width(view.buffer.len_lines());
     let visual_col = cursor_column(view, line_start, line_text);
+    if visual_col < view.hscroll || visual_col - view.hscroll >= area.width.saturating_sub(gutter_w) {
+        return None;
+    }
 
     Some(ratatui::layout::Position {
-        x: area.left().saturating_add(gutter_w).saturating_add(visual_col),
+        x: area.left().saturating_add(gutter_w).saturating_add(visual_col - view.hscroll),
         y: area.top() + screen_row as u16,
     })
 }
@@ -661,6 +713,7 @@ mod tests {
             highlights: &[],
             diagnostics: &[],
             hints: &[],
+            hscroll: 0,
             suggestions: None,
             status,
             scroll_offset: 0,
@@ -844,6 +897,45 @@ mod tests {
             assert!(line(rows[0]).contains("format  macro"), "{}", line(rows[0]));
             assert!(line(rows[1]).contains("for"), "{}", line(rows[1]));
         }
+    }
+
+    #[test]
+    fn long_lines_scroll_to_keep_the_cursor_visible() {
+        let text: String = ('a'..='z').cycle().take(100).collect();
+        let buf = Buffer::from_str(&text);
+        // 40 columns: gutter 2, so 38 for text.
+        let mut offset = 0;
+        for cursor in [0, 20, 32, 33, 60, 100, 70, 40, 3, 0] {
+            let sel = Selection::point(cursor);
+            let mut view = test_view(&buf, &sel, StatusLine::new());
+            view.hscroll = offset;
+            offset = horizontal_scroll(&view, 40, 6);
+            view.hscroll = offset;
+            let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+            terminal.draw(|f| render_frame(f, &view)).unwrap();
+            let at = terminal.get_cursor_position().unwrap();
+            assert!((2..40).contains(&at.x), "cursor {cursor} off screen at {at:?}");
+            assert_eq!(usize::from(at.x - 2 + offset), cursor, "offset {offset}");
+            let expected = text.get(cursor..cursor + 1).unwrap_or(" ");
+            let out = terminal.backend().buffer().clone();
+            assert_eq!(out[(at.x, 0)].symbol(), expected, "cursor {cursor}");
+        }
+        assert_eq!(offset, 0, "back at the start of the line");
+    }
+
+    #[test]
+    fn hints_scroll_with_their_line() {
+        let buf = Buffer::from_str("0123456789\n");
+        let sel = Selection::point(0);
+        let hints = [InlineHint { byte: 2, text: "abc".into() }];
+        let mut view = test_view(&buf, &sel, StatusLine::new());
+        view.hints = &hints;
+        view.hscroll = 3;
+        let mut terminal = Terminal::new(TestBackend::new(20, 5)).unwrap();
+        terminal.draw(|f| render_frame(f, &view)).unwrap();
+        let out = terminal.backend().buffer().clone();
+        let line: String = (2..12).map(|x| out[(x, 0)].symbol().to_owned()).collect();
+        assert_eq!(line, "bc23456789");
     }
 
     #[test]
